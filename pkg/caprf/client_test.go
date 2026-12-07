@@ -848,6 +848,88 @@ func TestTextCallbacksPostValidUTF8WithoutNUL(t *testing.T) {
 	}
 }
 
+// CAPRF answers a callback body above its route ceiling with 413 and drops
+// it: 16 KiB on /status/* and /agent/*, 64 KiB on /log and /debug.
+func TestTextCallbacksFitCAPRFBodyCeilings(t *testing.T) {
+	const statusCeiling, logCeiling = 16 << 10, 64 << 10
+	var klog strings.Builder
+	for i := range 4500 {
+		fmt.Fprintf(&klog, "<6>[%5d.000000] pci 0000:%02x:00.0: é probe line\n", i, i%256)
+	}
+	tests := []struct {
+		name  string
+		path  string
+		text  string
+		parts int
+		send  func(*Client, string) error
+	}{
+		{name: "status above 16 KiB", path: "/status/error", text: strings.Repeat("step failed: é ", 1500), parts: 1,
+			send: func(c *Client, s string) error { return c.ReportStatus(context.Background(), config.StatusError, s) }},
+		{name: "status NUL grows past 16 KiB", path: "/status/error", text: strings.Repeat("\x00", statusCeiling), parts: 1,
+			send: func(c *Client, s string) error { return c.ReportStatus(context.Background(), config.StatusError, s) }},
+		{name: "log above 64 KiB", path: "/log", text: strings.Repeat("€", 30000), parts: 1,
+			send: func(c *Client, s string) error { return c.ShipLog(context.Background(), s) }},
+		{name: "debug kernel log in parts", path: "/debug", text: klog.String(), parts: 4,
+			send: func(c *Client, s string) error { return c.ShipDebug(context.Background(), s) }},
+		{name: "debug line above 64 KiB", path: "/debug", text: strings.Repeat("€", 30000), parts: 2,
+			send: func(c *Client, s string) error { return c.ShipDebug(context.Background(), s) }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var bodies []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				limit := int64(statusCeiling)
+				if r.URL.Path == "/log" || r.URL.Path == "/debug" {
+					limit = logCeiling
+				}
+				body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if r.URL.Path != tc.path {
+					t.Errorf("posted to %s, want %s", r.URL.Path, tc.path)
+				}
+				bodies = append(bodies, string(body))
+			}))
+			defer srv.Close()
+
+			client := mustClient(NewFromConfig(&config.MachineConfig{Transport: config.TransportConfig{
+				ErrorURL: srv.URL + "/status/error",
+				LogURL:   srv.URL + "/log",
+				DebugURL: srv.URL + "/debug",
+			}}))
+			if err := tc.send(client, tc.text); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(bodies) != tc.parts {
+				t.Fatalf("posted %d bodies, want %d", len(bodies), tc.parts)
+			}
+			for i, body := range bodies {
+				if !utf8.ValidString(body) {
+					t.Fatalf("body %d is not valid UTF-8", i)
+				}
+				if i < len(bodies)-1 && strings.Contains(tc.text, "\n") && !strings.HasSuffix(body, "\n") {
+					t.Fatalf("part %d does not end at a line end: %q", i, body[len(body)-20:])
+				}
+			}
+			want := callbackText(tc.text)
+			if got := strings.Join(bodies, ""); tc.path == "/debug" {
+				if got != want {
+					t.Fatalf("parts do not add up to the message: got %d bytes, want %d", len(got), len(want))
+				}
+			} else if !strings.HasSuffix(got, "...") || !strings.HasPrefix(want, strings.TrimSuffix(got, "...")) {
+				t.Fatalf("body is not the cut message: %q", got[len(got)-20:])
+			}
+		})
+	}
+}
+
 func TestReportStatusUnknown(t *testing.T) {
 	client := mustClient(NewFromConfig(&config.MachineConfig{}))
 	err := client.ReportStatus(context.Background(), config.Status("invalid"), "msg")

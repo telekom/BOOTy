@@ -24,6 +24,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/telekom/t-caas-go-library/pkg/redact"
 
@@ -356,7 +357,7 @@ func (c *Client) ReportStatus(ctx context.Context, status config.Status, message
 		return nil
 	}
 
-	return c.postWithAuth(ctx, url, message)
+	return c.postWithAuth(ctx, url, message, statusBodyLimit)
 }
 
 // ShipLog sends a log line to the CAPRF /log endpoint.
@@ -364,15 +365,22 @@ func (c *Client) ShipLog(ctx context.Context, message string) error {
 	if c.cfg.Transport.LogURL == "" {
 		return nil
 	}
-	return c.postWithAuth(ctx, c.cfg.Transport.LogURL, message)
+	return c.postWithAuth(ctx, c.cfg.Transport.LogURL, message, logBodyLimit)
 }
 
-// ShipDebug sends a debug message to the CAPRF /debug endpoint.
+// ShipDebug sends a debug message to the CAPRF /debug endpoint. A message
+// above the /debug body ceiling goes in parts, in order: CAPRF logs each
+// /debug body as a record of its own and keeps no state.
 func (c *Client) ShipDebug(ctx context.Context, message string) error {
 	if c.cfg.Transport.DebugURL == "" {
 		return nil
 	}
-	return c.postWithAuth(ctx, c.cfg.Transport.DebugURL, message)
+	for _, part := range splitText(callbackText(message), logBodyLimit) {
+		if err := c.postWithAuth(ctx, c.cfg.Transport.DebugURL, part, logBodyLimit); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReportHealthChecks sends health check results to the CAPRF server.
@@ -404,7 +412,7 @@ func (c *Client) Heartbeat(ctx context.Context) error {
 	if c.cfg.Agent.HeartbeatURL == "" {
 		return nil
 	}
-	return c.postWithAuth(ctx, c.cfg.Agent.HeartbeatURL, "heartbeat")
+	return c.postWithAuth(ctx, c.cfg.Agent.HeartbeatURL, "heartbeat", statusBodyLimit)
 }
 
 // ReportFirmware sends a JSON firmware report to the CAPRF server.
@@ -962,7 +970,8 @@ func classifyTransportError(err error, op string) (cause string, timeout bool, s
 	}
 }
 
-func (c *Client) postWithAuth(ctx context.Context, url, body string) error {
+func (c *Client) postWithAuth(ctx context.Context, url, body string, limit int) error {
+	body = redact.Truncate(callbackText(body), limit)
 	return c.withRetry(ctx, url, func() error {
 		return c.doPost(ctx, url, body)
 	})
@@ -1065,6 +1074,13 @@ func (c *Client) requireSecureEndpoint(rawURL, purpose string) error {
 	return fmt.Errorf("%w: %s requires HTTPS, got %s", errInsecureTransport, purpose, redacted)
 }
 
+// Body ceilings of the CAPRF provision server. It answers a larger callback
+// body with 413 and drops it.
+const (
+	statusBodyLimit = 16 << 10 // /status/* and /agent/*
+	logBodyLimit    = 64 << 10 // /log and /debug
+)
+
 // callbackText makes body valid UTF-8 without NUL: CAPRF answers a text
 // callback that is not valid UTF-8 or holds NUL with 400 and drops it. Each
 // run of invalid bytes and each NUL becomes U+FFFD.
@@ -1072,10 +1088,31 @@ func callbackText(body string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(body, "\uFFFD"), "\x00", "\uFFFD")
 }
 
+// splitText cuts valid UTF-8 text into parts of at most limit bytes, limit
+// at least 4. A part ends after the last newline that fits, else at a rune
+// boundary.
+func splitText(text string, limit int) []string {
+	var parts []string
+	for len(text) > limit {
+		cut := strings.LastIndexByte(text[:limit], '\n') + 1
+		if cut == 0 {
+			cut = limit
+			for !utf8.RuneStart(text[cut]) {
+				cut--
+			}
+		}
+		parts = append(parts, text[:cut])
+		text = text[cut:]
+	}
+	return append(parts, text)
+}
+
+// doPost posts body, which postWithAuth made valid UTF-8 and bounded, as
+// text/plain.
 func (c *Client) doPost(ctx context.Context, url, body string) error {
 	redacted := redactedURL(url)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url,
-		strings.NewReader(callbackText(body)))
+		strings.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create request %s: %w", redacted, redactedURLError(url, err))
 	}

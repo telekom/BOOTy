@@ -85,7 +85,8 @@ type kernelLogShipper interface {
 }
 
 // shipKernelLog sends the whole kernel log, redacted, as one message to
-// DEBUG_URL when it is set. It never uses LOG_URL: CAPRF classifies each
+// DEBUG_URL when it is set; ShipDebug sends a log above the /debug body
+// ceiling in parts. It never uses LOG_URL: CAPRF classifies each
 // /log message, and kernel lines with "error" and "image" (the RAS
 // "Correctable Errors" line, "Freeing unused kernel image", BOOT_IMAGE=)
 // would raise an ImageError event that carries the whole log.
