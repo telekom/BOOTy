@@ -368,14 +368,14 @@ func (c *Client) ShipLog(ctx context.Context, message string) error {
 	return c.postWithAuth(ctx, c.cfg.Transport.LogURL, message, logBodyLimit)
 }
 
-// ShipDebug sends a debug message to the CAPRF /debug endpoint. A message
-// above the /debug body ceiling goes in parts, in order: CAPRF logs each
-// /debug body as a record of its own and keeps no state.
+// ShipDebug sends a debug message to the CAPRF /debug endpoint in parts of
+// at most debugRecordLimit bytes, in order: CAPRF logs each /debug body as a
+// record of its own, keeps no state and cuts a record after 4096 characters.
 func (c *Client) ShipDebug(ctx context.Context, message string) error {
 	if c.cfg.Transport.DebugURL == "" {
 		return nil
 	}
-	for _, part := range splitText(callbackText(message), logBodyLimit) {
+	for _, part := range splitText(callbackText(message), debugRecordLimit) {
 		if err := c.postWithAuth(ctx, c.cfg.Transport.DebugURL, part, logBodyLimit); err != nil {
 			return err
 		}
@@ -495,16 +495,7 @@ func (c *Client) AcknowledgeCommand(ctx context.Context, cmdID, status, message 
 	if err := c.requireSecureEndpoint(c.cfg.Agent.CommandsURL, "commands acknowledgement"); err != nil {
 		return err
 	}
-	ack := struct {
-		ID      string `json:"id"`
-		Status  string `json:"status"`
-		Message string `json:"message,omitempty"`
-	}{
-		ID:      cmdID,
-		Status:  status,
-		Message: message,
-	}
-	data, err := json.Marshal(ack)
+	data, err := marshalCommandAck(commandAck{ID: cmdID, Status: status, Message: message}, statusBodyLimit)
 	if err != nil {
 		return fmt.Errorf("marshal command ack: %w", err)
 	}
@@ -514,6 +505,46 @@ func (c *Client) AcknowledgeCommand(ctx context.Context, cmdID, status, message 
 		return fmt.Errorf("build command ack URL %s: %w", redacted, redactedURLError(c.cfg.Agent.CommandsURL, err))
 	}
 	return c.postJSONWithAuth(ctx, ackURL, data)
+}
+
+type commandAck struct {
+	ID      string `json:"id"`
+	Status  string `json:"status"`
+	Message string `json:"message,omitempty"`
+}
+
+// marshalCommandAck encodes ack in at most limit bytes: when the encoding is
+// larger, it keeps the longest cut of Message (redact.Truncate) that fits.
+// JSON escaping can turn one byte into six ("&" into "\u0026"), so it
+// measures the encoding. An encoding is at least as long as its text, so
+// cuts above limit bytes need no test.
+func marshalCommandAck(ack commandAck, limit int) ([]byte, error) {
+	message := ack.Message
+	encode := func(m string) ([]byte, error) {
+		ack.Message = m
+		data, err := json.Marshal(ack)
+		if err != nil {
+			return nil, fmt.Errorf("encode command ack: %w", err)
+		}
+		return data, nil
+	}
+	data, err := encode(message)
+	if err != nil || len(data) <= limit {
+		return data, err
+	}
+	fits, tooLarge := 0, min(len(message), limit)+1
+	for fits+1 < tooLarge {
+		mid := (fits + tooLarge) / 2
+		if data, err = encode(redact.Truncate(message, mid)); err != nil {
+			return nil, err
+		}
+		if len(data) <= limit {
+			fits = mid
+		} else {
+			tooLarge = mid
+		}
+	}
+	return encode(redact.Truncate(message, fits))
 }
 
 // ReportInventory posts a hardware inventory JSON payload to the CAPRF server.
@@ -1079,6 +1110,9 @@ func (c *Client) requireSecureEndpoint(rawURL, purpose string) error {
 const (
 	statusBodyLimit = 16 << 10 // /status/* and /agent/*
 	logBodyLimit    = 64 << 10 // /log and /debug
+	// debugRecordLimit keeps a /debug part within the 4096 characters that
+	// CAPRF writes of each record.
+	debugRecordLimit = 4096
 )
 
 // callbackText makes body valid UTF-8 without NUL: CAPRF answers a text
