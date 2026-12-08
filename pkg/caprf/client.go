@@ -517,7 +517,8 @@ type commandAck struct {
 // larger, it keeps the longest cut of Message (redact.Truncate) that fits.
 // JSON escaping can turn one byte into six ("&" into "\u0026"), so it
 // measures the encoding. An encoding is at least as long as its text, so
-// cuts above limit bytes need no test.
+// cuts above limit bytes need no test. It returns an error when ID and
+// Status alone do not fit; it never cuts them.
 func marshalCommandAck(ack commandAck, limit int) ([]byte, error) {
 	message := ack.Message
 	encode := func(m string) ([]byte, error) {
@@ -544,7 +545,10 @@ func marshalCommandAck(ack commandAck, limit int) ([]byte, error) {
 			tooLarge = mid
 		}
 	}
-	return encode(redact.Truncate(message, fits))
+	if data, err = encode(redact.Truncate(message, fits)); err == nil && len(data) > limit {
+		return nil, fmt.Errorf("command ack without message has %d bytes, above the %d byte limit", len(data), limit)
+	}
+	return data, err
 }
 
 // ReportInventory posts a hardware inventory JSON payload to the CAPRF server.

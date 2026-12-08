@@ -164,7 +164,7 @@ paths are the ones of the CAPRF agent endpoints
 |-----------------|----------------|---------|----------|
 | `POST /agent/heartbeat` | `HEARTBEAT_URL` | `text/plain` body `heartbeat` | `2xx`. BOOTy logs a failure and sends the next heartbeat 30 seconds later. |
 | `GET /agent/commands` | `COMMANDS_URL` with `?wait=20` added | No body | A long poll: the server may hold the request until a command is queued or the wait ends. `204`: no command. `200`: a JSON array of commands, at most 1 MiB. Other codes count as a failed poll; BOOTy logs it. The next poll starts 10 seconds after the start of the previous one (at once when the poll took longer, also after a failed poll), and after a poll that returned commands, after 1 second or the rest of the 10 seconds, whichever is shorter. |
-| `POST /agent/commands/ack` | `COMMANDS_URL` + `/ack` | JSON `{"id": "...", "status": "completed" or "failed", "message": "..."}` of at most 16 KiB: BOOTy cuts a longer `message` on a rune boundary and ends it with `...` | `2xx`. BOOTy logs a failed ACK and does not send it again. |
+| `POST /agent/commands/ack` | `COMMANDS_URL` + `/ack` | JSON `{"id": "...", "status": "completed" or "failed", "message": "..."}` of at most 16 KiB: BOOTy cuts a longer `message` on a rune boundary and ends it with `...`, and does not send an ACK whose `id` and `status` alone exceed 16 KiB | `2xx`. BOOTy logs a failed ACK and does not send it again. |
 
 Rules:
 

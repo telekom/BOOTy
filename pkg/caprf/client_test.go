@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
@@ -2142,6 +2143,26 @@ func TestCommandAckFitsCAPRFBodyCeiling(t *testing.T) {
 				t.Fatalf("body has %d bytes, the cut keeps less than fits in %d", len(body), ceiling)
 			}
 		})
+	}
+}
+
+// An ACK whose id and status alone exceed 16 KiB can not fit: BOOTy must
+// not cut the command identity, and must not send a body that CAPRF rejects.
+func TestCommandAckEnvelopeAboveCAPRFBodyCeiling(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		posts.Add(1)
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+	}))
+	defer srv.Close()
+
+	client := mustClient(NewFromConfig(&config.MachineConfig{Agent: config.AgentConfig{CommandsURL: srv.URL + "/agent/commands"}}))
+	err := client.AcknowledgeCommand(context.Background(), strings.Repeat("a", 16<<10), "failed", "failure")
+	if err == nil {
+		t.Fatal("AcknowledgeCommand returned nil for an ACK that can not fit 16 KiB")
+	}
+	if n := posts.Load(); n != 0 {
+		t.Fatalf("posted %d oversized ACKs, want none", n)
 	}
 }
 
