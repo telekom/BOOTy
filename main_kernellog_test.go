@@ -122,3 +122,49 @@ func TestShipKernelLogOnlyToDebugURL(t *testing.T) {
 		}
 	}
 }
+
+type blockingKernelLogShipper struct {
+	started chan struct{}
+	release chan struct{}
+	done    chan struct{}
+}
+
+func (b *blockingKernelLogShipper) ShipDebug(_ context.Context, _ string) error {
+	close(b.started)
+	<-b.release
+	close(b.done)
+	return nil
+}
+
+func TestWaitKernelLogBlocksUntilShipFinishes(t *testing.T) {
+	orig := readKernelLogFn
+	t.Cleanup(func() {
+		readKernelLogFn = orig
+		kernelLogDone.Store(nil)
+	})
+	readKernelLogFn = func() string { return "boot line\n" }
+
+	shipper := &blockingKernelLogShipper{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		done:    make(chan struct{}),
+	}
+	startKernelLogShipper(context.Background(), shipper, "http://caprf.local/debug")
+	<-shipper.started
+
+	waited := make(chan struct{})
+	go func() {
+		waitKernelLog()
+		close(waited)
+	}()
+
+	select {
+	case <-waited:
+		t.Fatal("waitKernelLog returned before background upload finished")
+	default:
+	}
+
+	close(shipper.release)
+	<-shipper.done
+	<-waited
+}
