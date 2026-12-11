@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -82,6 +83,31 @@ func uptimeSeconds() string {
 // kernelLogShipper is the part of the CAPRF client that shipKernelLog uses.
 type kernelLogShipper interface {
 	ShipDebug(ctx context.Context, message string) error
+}
+
+// kernelLogDone is closed when the background shipKernelLog goroutine finishes.
+var kernelLogDone atomic.Pointer[chan struct{}]
+
+// startKernelLogShipper launches shipKernelLog in the background and tracks
+// completion so waitKernelLog can drain it before network teardown without
+// extending its 30-second upload deadline.
+func startKernelLogShipper(ctx context.Context, client kernelLogShipper, debugURL string) {
+	if debugURL == "" {
+		return
+	}
+	done := make(chan struct{})
+	kernelLogDone.Store(&done)
+	go func() {
+		defer close(done)
+		shipKernelLog(ctx, client, debugURL)
+	}()
+}
+
+// waitKernelLog waits for any in-flight background kernel log upload to finish.
+func waitKernelLog() {
+	if done := kernelLogDone.Load(); done != nil {
+		<-*done
+	}
 }
 
 // shipKernelLog sends the whole kernel log, redacted, as one message to

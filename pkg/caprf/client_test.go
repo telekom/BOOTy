@@ -2100,6 +2100,7 @@ func TestCommandAckFitsCAPRFBodyCeiling(t *testing.T) {
 		{name: "quotes and backslashes", message: strings.Repeat(`"\`, 5000)},
 		{name: "control characters and NUL", message: strings.Repeat("\x01\x00\t", 1500)},
 		{name: "line separators", message: strings.Repeat("é\u2028", 2500)},
+		{name: "malformed UTF-8", message: strings.Repeat("\xffa", 6000)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2134,7 +2135,8 @@ func TestCommandAckFitsCAPRFBodyCeiling(t *testing.T) {
 				}
 				return
 			}
-			if !strings.HasSuffix(ack.Message, "...") || !strings.HasPrefix(tc.message, strings.TrimSuffix(ack.Message, "...")) {
+			wantPrefix := strings.ToValidUTF8(tc.message, "\uFFFD")
+			if !strings.HasSuffix(ack.Message, "...") || !strings.HasPrefix(wantPrefix, strings.TrimSuffix(ack.Message, "...")) {
 				t.Fatalf("message is not the cut message: %q", ack.Message[max(0, len(ack.Message)-20):])
 			}
 			// The longest cut that fits: one more character, escaped to at

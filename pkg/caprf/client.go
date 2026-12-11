@@ -533,6 +533,7 @@ func marshalCommandAck(ack commandAck, limit int) ([]byte, error) {
 	if err != nil || len(data) <= limit {
 		return data, err
 	}
+	message = strings.ToValidUTF8(message, "\uFFFD")
 	fits, tooLarge := 0, min(len(message), limit)+1
 	for fits+1 < tooLarge {
 		mid := (fits + tooLarge) / 2
