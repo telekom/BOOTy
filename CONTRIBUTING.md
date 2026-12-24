@@ -336,8 +336,11 @@ GitHub runs it from `main`.
 
 The comment needs a `Projections` run for the base commit. Dependabot
 auto-merges do not start one, so the comment can say that it waits for the base
-branch. The job summary of the pull request's `Projections` run always lists
-the changes.
+branch. The job summary of the pull request's `Projections` run lists the
+changes in that case too.
+
+The comment's images are stored on the `projections-snapshots` branch. Do not
+delete it: old comments would lose their images.
 
 ## License
 
