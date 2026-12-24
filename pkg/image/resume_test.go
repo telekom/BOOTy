@@ -194,13 +194,39 @@ func TestRangeReaderCloseStopsWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = r.Close()
-	srv.CloseClientConnections()
 	deadline := time.Now().Add(5 * time.Second)
 	for runtime.NumGoroutine() > before+2 { // the HTTP client may keep idle connections
 		if time.Now().After(deadline) {
 			t.Fatalf("%d goroutines after Close, %d before", runtime.NumGoroutine(), before)
 		}
-		runtime.Gosched()
+		// Every round: a dial that was in flight when Close canceled its
+		// request still completes and leaves a new idle connection.
+		srv.CloseClientConnections()
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestRangeReaderCloseWaitsForWorkers: no request is running when Close
+// returns, also when the transport is slow to react to the cancellation.
+func TestRangeReaderCloseWaitsForWorkers(t *testing.T) {
+	origClient, origChunk := imageHTTPClient, rangeChunkSize
+	rangeChunkSize = 1 << 10
+	t.Cleanup(func() { imageHTTPClient, rangeChunkSize = origClient, origChunk })
+	var running atomic.Int32
+	started := make(chan struct{}, 4)
+	imageHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		running.Add(1)
+		defer running.Add(-1)
+		started <- struct{}{}
+		<-req.Context().Done()
+		time.Sleep(50 * time.Millisecond)
+		return nil, req.Context().Err()
+	})}
+	r := newRangeReader(t.Context(), "http://image.invalid/image.raw", `"v1"`, 4*rangeChunkSize, 2)
+	<-started
+	_ = r.Close()
+	if n := running.Load(); n != 0 {
+		t.Fatalf("%d requests still running after Close", n)
 	}
 }
 
