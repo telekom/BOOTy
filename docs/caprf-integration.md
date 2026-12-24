@@ -111,8 +111,10 @@ gets 413): BOOTy cuts a status body above 16 KiB and a `LOG_URL` body above
 64 KiB on a rune boundary and ends it with `...`. CAPRF logs the first 4096
 characters of each `DEBUG_URL` body, so BOOTy sends a `DEBUG_URL` message
 above 4096 bytes in parts of at most 4096 bytes, in order, each part ending
-at a line end where one fits. BOOTy tries a callback up to 3 times, with a 1 second and a 2
-second pause. If a URL is empty, BOOTy skips the callback.
+at a line end where one fits. The kernel log upload to `DEBUG_URL` runs in the
+background; before a handoff or the rescue shell BOOTy waits for it, at most
+until 30 seconds after it started. BOOTy tries a callback up to 3 times, with
+a 1 second and a 2 second pause. If a URL is empty, BOOTy skips the callback.
 
 | Variable | When BOOTy calls it | Body |
 |----------|---------------------|------|

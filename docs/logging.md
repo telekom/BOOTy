@@ -584,7 +584,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `firmware LLDP agent not disabled: no physical NICs`: `error`
 - `handoff failed after the network stop, setting the network up again`
 - `ignoring log setting`: `error`
-- `kernel log not sent to DEBUG_URL`: `reason`
+- `kernel log not fully sent to DEBUG_URL`: `reason`
 - `kernel module failed to load`: `error`, `module`
 - `kernel.panic not set`: `error`
 - `kernel.panic not set: cannot read the kernel command line`: `error`

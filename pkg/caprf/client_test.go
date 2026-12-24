@@ -945,6 +945,52 @@ func TestTextCallbacksFitCAPRFBodyCeilings(t *testing.T) {
 	}
 }
 
+// A body of exactly the limit is sent unchanged in one POST, and a failed
+// /debug part ends the message.
+func TestCallbackLimitsAreExact(t *testing.T) {
+	var bodies []string
+	failAt := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(body))
+		if failAt > 0 && len(bodies) >= failAt {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		}
+	}))
+	defer srv.Close()
+	client := mustClient(NewFromConfig(&config.MachineConfig{Transport: config.TransportConfig{
+		ErrorURL: srv.URL, LogURL: srv.URL, DebugURL: srv.URL,
+	}}))
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		limit int
+		send  func(string) error
+	}{
+		{"status", 16 << 10, func(s string) error { return client.ReportStatus(ctx, config.StatusError, s) }},
+		{"log", 64 << 10, func(s string) error { return client.ShipLog(ctx, s) }},
+		{"debug", 4096, func(s string) error { return client.ShipDebug(ctx, s) }},
+	} {
+		bodies = nil
+		want := strings.Repeat("a", tc.limit)
+		if err := tc.send(want); err != nil {
+			t.Fatal(err)
+		}
+		if len(bodies) != 1 || bodies[0] != want {
+			t.Errorf("%s: a body of %d bytes was changed or split into %d", tc.name, tc.limit, len(bodies))
+		}
+	}
+
+	bodies, failAt = nil, 2
+	err := client.ShipDebug(ctx, strings.Repeat("a", 3*4096))
+	if err == nil || !strings.Contains(err.Error(), "part 2 of 3") {
+		t.Errorf("ShipDebug error = %v, want part 2 of 3", err)
+	}
+	if slices.ContainsFunc(bodies[1:], func(b string) bool { return b != bodies[1] }) || len(bodies) > 4 {
+		t.Errorf("posted %d bodies after a failed part", len(bodies))
+	}
+}
+
 func TestReportStatusUnknown(t *testing.T) {
 	client := mustClient(NewFromConfig(&config.MachineConfig{}))
 	err := client.ReportStatus(context.Background(), config.Status("invalid"), "msg")

@@ -375,9 +375,10 @@ func (c *Client) ShipDebug(ctx context.Context, message string) error {
 	if c.cfg.Transport.DebugURL == "" {
 		return nil
 	}
-	for _, part := range splitText(callbackText(message), debugRecordLimit) {
+	parts := splitText(callbackText(message), debugRecordLimit)
+	for i, part := range parts {
 		if err := c.postWithAuth(ctx, c.cfg.Transport.DebugURL, part, logBodyLimit); err != nil {
-			return err
+			return fmt.Errorf("part %d of %d: %w", i+1, len(parts), err)
 		}
 	}
 	return nil

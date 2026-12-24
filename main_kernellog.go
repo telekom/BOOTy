@@ -112,10 +112,10 @@ func waitKernelLog() {
 
 // shipKernelLog sends the whole kernel log, redacted, as one message to
 // DEBUG_URL when it is set; ShipDebug sends it in parts of at most 4096
-// bytes, the record CAPRF logs of each /debug body. It never uses LOG_URL: CAPRF classifies each
-// /log message, and kernel lines with "error" and "image" (the RAS
-// "Correctable Errors" line, "Freeing unused kernel image", BOOT_IMAGE=)
-// would raise an ImageError event that carries the whole log.
+// bytes, the record CAPRF logs of each /debug body. It never uses LOG_URL:
+// CAPRF classifies each /log message, and kernel lines with "error" and
+// "image" (the RAS "Correctable Errors" line, "Freeing unused kernel image",
+// BOOT_IMAGE=) would raise an ImageError event that carries the whole log.
 func shipKernelLog(ctx context.Context, client kernelLogShipper, debugURL string) {
 	if debugURL == "" {
 		return
@@ -123,6 +123,6 @@ func shipKernelLog(ctx context.Context, client kernelLogShipper, debugURL string
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := client.ShipDebug(ctx, logging.RedactText("kernel log\n"+readKernelLogFn())); err != nil {
-		slog.Warn("kernel log not sent to DEBUG_URL", "reason", err.Error())
+		slog.Warn("kernel log not fully sent to DEBUG_URL", "reason", err.Error())
 	}
 }

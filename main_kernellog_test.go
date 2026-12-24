@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/telekom/BOOTy/pkg/caprf"
 	"github.com/telekom/BOOTy/pkg/config"
@@ -136,7 +137,7 @@ func (b *blockingKernelLogShipper) ShipDebug(_ context.Context, _ string) error 
 	return nil
 }
 
-func TestWaitKernelLogBlocksUntilShipFinishes(t *testing.T) {
+func TestFlushObservabilityWaitsForKernelLog(t *testing.T) {
 	orig := readKernelLogFn
 	t.Cleanup(func() {
 		readKernelLogFn = orig
@@ -154,14 +155,14 @@ func TestWaitKernelLogBlocksUntilShipFinishes(t *testing.T) {
 
 	waited := make(chan struct{})
 	go func() {
-		waitKernelLog()
+		flushObservability()
 		close(waited)
 	}()
 
 	select {
 	case <-waited:
-		t.Fatal("waitKernelLog returned before background upload finished")
-	default:
+		t.Fatal("flushObservability returned before the background upload finished")
+	case <-time.After(100 * time.Millisecond):
 	}
 
 	close(shipper.release)
