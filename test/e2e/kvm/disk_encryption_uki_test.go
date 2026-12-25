@@ -248,6 +248,7 @@ dracut --force --no-hostonly --tmpdir /run --add "crypt systemd-cryptsetup syste
 	--install "/etc/crypttab $libs" /run/uki-initrd.img `+kver)
 	luksWriteImageFile(t, mnt, "usr/local/lib/booty-luks-check.sh", []byte(ukiCheckScript), 0o755)
 	luksWriteImageFile(t, mnt, "etc/systemd/system/booty-luks-check.service", []byte(luksCheckUnit), 0o644)
+	maskUnattendedUpgrades(t, mnt)
 	if err := os.Symlink("/etc/systemd/system/booty-luks-check.service",
 		filepath.Join(mnt, "etc/systemd/system/multi-user.target.wants/booty-luks-check.service")); err != nil {
 		t.Fatal(err)
