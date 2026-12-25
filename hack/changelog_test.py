@@ -4,10 +4,12 @@ import contextlib
 import io
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import changelog  # noqa: E402
@@ -151,32 +153,44 @@ class FragmentTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 changelog.read_fragments(d)
 
-    def test_released_fragments_are_left_out(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            def run(*args):
-                subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                               check=True, capture_output=True)
+    def test_next_release_leaves_out_released_fragments(self):
+        for with_section in (False, True):
+            with self.subTest(with_section=with_section), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
 
-            def note(name, text):
-                (pathlib.Path(tmp) / "changes" / name).write_text(f"---\nsection: Fixes\n---\n\n- {text}\n")
+                def run(*args):
+                    subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                                   check=True, capture_output=True)
 
-            run("init", "-q")
-            (pathlib.Path(tmp) / "changes").mkdir()
-            note("old.md", "old")
-            note("edited.md", "first")
-            run("add", ".")
-            run("commit", "-q", "-m", "feat: base (#1)")
-            run("tag", "v0.1.0")
-            note("edited.md", "second")
-            note("new.md", "new")
-            cwd = os.getcwd()
-            os.chdir(tmp)
-            try:
-                released = changelog.released_fragments("v0.1.0")
-                self.assertEqual(changelog.read_fragments(released=released),
-                                 [("Fixes", "- second"), ("Fixes", "- new")])
-            finally:
-                os.chdir(cwd)
+                def note(name, text):
+                    (root / "changes" / name).write_text(f"---\nsection: Fixes\n---\n\n- {text}\n")
+
+                run("init", "-q")
+                (root / "changes").mkdir()
+                section = "## [0.1.0] - 2026-01-01\n\n- a\n" if with_section else ""
+                (root / "CHANGELOG.md").write_text(f"# Changelog\n\n## [Unreleased]\n\n{section}")
+                note("old.md", "old")
+                note("edited.md", "first")
+                run("add", ".")
+                run("commit", "-q", "-m", "feat: base (#1)")
+                run("tag", "v0.1.0")
+                note("edited.md", "second")
+                note("new.md", "new")
+                run("add", ".")
+                run("commit", "-q", "-m", "fix: next (#2)")
+                out = io.StringIO()
+                cwd = os.getcwd()
+                os.chdir(tmp)
+                try:
+                    no_commits = f"{shlex.quote(sys.executable)} -c 'print([])'"
+                    with mock.patch.dict(os.environ, GIT_CLIFF=no_commits), contextlib.redirect_stdout(out):
+                        changelog.main(["changelog.py", "preview"])
+                finally:
+                    os.chdir(cwd)
+                # The release commit deletes what it releases, so in a tag with
+                # a section old.md came too late and is not released yet.
+                old = "- old\n" if with_section else ""
+                self.assertEqual(out.getvalue(), f"### Fixes\n\n- second\n- new\n{old}")
 
 
 class RevertedTest(unittest.TestCase):

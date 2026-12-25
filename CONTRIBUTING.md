@@ -260,7 +260,7 @@ section of a release is:
    to the PR. A line is left out when the Unreleased text already names its PR;
 3. the fragments in `changes/*.md`, each in the section that its front matter
    names (see [changes/README.md](changes/README.md)). A fragment that the
-   previous tag already had, unchanged, is left out.
+   notes of the previous tag already had, unchanged, is left out.
 
 `make changelog` prints the next release section. It needs git-cliff
 (`pipx install git-cliff==2.14.2`, or `GIT_CLIFF="uvx git-cliff@2.14.2" make

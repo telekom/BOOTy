@@ -92,9 +92,15 @@ def entry_line(scope, message):
 
 
 def released_fragments(tag):
-    """{path: blob hash} of changes/ in tag. Its release notes had these texts."""
-    out = git("ls-tree", "-r", "--format=%(path) %(objectname)", tag, "--", str(CHANGES))
-    return dict(line.rsplit(" ", 1) for line in out.splitlines())
+    """{path: blob hash} of the changes/ files that the notes of tag had.
+
+    Empty for a tag with a section in CHANGELOG.md: its release commit deleted
+    what it released, so a fragment left in that tag was merged too late for it.
+    """
+    if find_section(git("show", f"{tag}:{CHANGELOG}"), tag.removeprefix("v")):
+        return {}
+    out = git("ls-tree", "-r", tag, "--", str(CHANGES))  # <mode> blob <hash>\t<path>
+    return {path: meta.split()[2] for meta, path in (line.split("\t") for line in out.splitlines())}
 
 
 def read_fragments(directory=CHANGES, released=None):

@@ -261,7 +261,7 @@ notes and the history of each tag.
   `LOG_FORMAT`; an invalid value falls back with a warning) and now logs its
   fatal error as an `ERROR` line (`booty-esp-sync failed error=...`) instead
   of the bare error text.
-  [docs/logging.md](../docs/logging.md) documents what each level logs.
+  [docs/logging.md](docs/logging.md) documents what each level logs.
 - Seeding a data partition (system-ab `AB_DATA_PARTITIONS`, and now every
   `PARTITION_LAYOUT` mountpoint other than `/` and `/boot/efi`) copies the
   extended attributes of files and directories, so POSIX ACLs, file
@@ -280,7 +280,7 @@ notes and the history of each tag.
   `provisioning report` log line to `LOG_URL`. The file is best effort: a
   failed write logs a warning. `PROVISION_REPORT_PATH` changes the path;
   `none` writes no file. See
-  [docs/provisioning-report.md](../docs/provisioning-report.md).
+  [docs/provisioning-report.md](docs/provisioning-report.md).
 
 ### Features
 
