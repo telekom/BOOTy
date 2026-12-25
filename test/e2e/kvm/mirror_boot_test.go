@@ -117,7 +117,9 @@ func TestMirroredRootBootFailoverVM(t *testing.T) {
 	initramfs := buildProvisionInitramfsWithFiles(t, vars, map[string]string{
 		"deploy/file-system/usr/local/lib/booty-mirror-check.sh":           mirrorCheckScript,
 		"deploy/file-system/etc/systemd/system/booty-mirror-check.service": mirrorCheckUnit,
-		"deploy/machine-commands/enable-mirror-check":                      "systemctl enable booty-mirror-check.service && systemctl mask unattended-upgrades.service",
+		"deploy/machine-commands/enable-mirror-check":                      "systemctl enable booty-mirror-check.service",
+		// See maskUnattendedUpgrades.
+		"deploy/machine-commands/mask-unattended-upgrades": "systemctl mask unattended-upgrades.service",
 	})
 	kernel := findKernel(t)
 
