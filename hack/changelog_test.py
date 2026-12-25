@@ -151,6 +151,33 @@ class FragmentTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 changelog.read_fragments(d)
 
+    def test_released_fragments_are_left_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def run(*args):
+                subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                               check=True, capture_output=True)
+
+            def note(name, text):
+                (pathlib.Path(tmp) / "changes" / name).write_text(f"---\nsection: Fixes\n---\n\n- {text}\n")
+
+            run("init", "-q")
+            (pathlib.Path(tmp) / "changes").mkdir()
+            note("old.md", "old")
+            note("edited.md", "first")
+            run("add", ".")
+            run("commit", "-q", "-m", "feat: base (#1)")
+            run("tag", "v0.1.0")
+            note("edited.md", "second")
+            note("new.md", "new")
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                released = changelog.released_fragments("v0.1.0")
+                self.assertEqual(changelog.read_fragments(released=released),
+                                 [("Fixes", "- second"), ("Fixes", "- new")])
+            finally:
+                os.chdir(cwd)
+
 
 class RevertedTest(unittest.TestCase):
     def test_reverted(self):
