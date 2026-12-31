@@ -1830,11 +1830,11 @@ func (o *Orchestrator) writeFstab(ctx context.Context) error {
 		fstab += disk.GenerateLVMFstab(layout.LVM)
 	}
 
-	image, err := readTargetFstab(o.config.rootDir)
+	imageFstab, err := readTargetFstab(o.config.rootDir)
 	if err != nil {
 		return err
 	}
-	fstab += imageTmpfsEntries(string(image), fstab)
+	fstab += imageTmpfsEntries(string(imageFstab), fstab)
 
 	// Atomic, so that a failed write leaves the image entries for a resume.
 	if err := writeTargetRootFile(o.config.rootDir, filepath.Join(o.config.rootDir, "etc", "fstab"), []byte(fstab)); err != nil {
@@ -1848,7 +1848,7 @@ func (o *Orchestrator) writeFstab(ctx context.Context) error {
 // mountpoint has no entry in the generated one. A layout cannot declare
 // tmpfs, so replacing the file would drop for example the nodev,nosuid,noexec
 // of /dev/shm. The first line of a repeated mountpoint wins, as in systemd.
-func imageTmpfsEntries(image, generated string) string {
+func imageTmpfsEntries(imageFstab, generated string) string {
 	seen := map[string]bool{}
 	for line := range strings.Lines(generated) {
 		if fields := strings.Fields(line); len(fields) >= 2 && !strings.HasPrefix(fields[0], "#") {
@@ -1856,7 +1856,7 @@ func imageTmpfsEntries(image, generated string) string {
 		}
 	}
 	var kept strings.Builder
-	for line := range strings.Lines(image) {
+	for line := range strings.Lines(imageFstab) {
 		fields := strings.Fields(line)
 		if len(fields) < 3 || strings.HasPrefix(fields[0], "#") || fields[2] != "tmpfs" {
 			continue
