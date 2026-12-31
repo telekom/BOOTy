@@ -1128,12 +1128,29 @@ func TestSetupMountsAndDevicesSuccess(t *testing.T) {
 	}
 }
 
+// TestSetupMountsAndDevicesSecurityfs: securityfs is mounted after /sys,
+// and a kernel without it still boots.
+func TestSetupMountsAndDevicesSecurityfs(t *testing.T) {
+	mounts := newFakeEarlyMounts()
+	mounts.mounts["security"] = &realm.Mount{Name: "security"}
+	mounts.mountSecurityErr = errors.New("no such device")
+	if err := setupMountsAndDevicesWith(mounts, &fakeEarlyDevices{}); err != nil {
+		t.Fatalf("setupMountsAndDevicesWith: %v", err)
+	}
+	wantCalls := []string{"create-folders", "mount-named:dev", "mount-all", "mount-named:security"}
+	if !slices.Equal(mounts.calls, wantCalls) || !mounts.mounts["security"].EnableMount {
+		t.Fatalf("mount calls = %v, want %v", mounts.calls, wantCalls)
+	}
+}
+
 type fakeEarlyMounts struct {
 	mounts      map[string]*realm.Mount
 	calls       []string
 	createErr   error
 	mountDevErr error
 	mountAllErr error
+
+	mountSecurityErr error
 }
 
 func newFakeEarlyMounts() *fakeEarlyMounts {
@@ -1155,6 +1172,9 @@ func (f *fakeEarlyMounts) CreateFolder() error {
 
 func (f *fakeEarlyMounts) MountNamed(name string, _ bool) error {
 	f.calls = append(f.calls, "mount-named:"+name)
+	if name == "security" {
+		return f.mountSecurityErr
+	}
 	return f.mountDevErr
 }
 

@@ -563,7 +563,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `step made no progress within its budget, stopping the watchdog keepalive; the hardware resets the host`: `budget`, `code`, `idle`, `reset_within`, `step`
 
-### WARN (409 messages)
+### WARN (410 messages)
 
 #### WARN `.`
 
@@ -605,6 +605,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `no BootyLastResult UEFI variable: efivarfs is not available`: `error`
 - `no kexec boot entry, rebooting instead`: `error`
 - `no usable watchdog device, arming the BMC watchdog through IPMI`: `error`
+- `securityfs not mounted, the kernel lockdown state is unknown`: `error`
 - `setting the BGP hostname failed`: `error`, `hostname`
 - `setting the ramdisk hostname failed`: `error`, `hostname`
 - `startup crash artifact inspection failed`: `error`
