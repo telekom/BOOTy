@@ -86,7 +86,7 @@ var nonPersonalFields = strings.Fields(`
 	keepalive_every kernel keys label leaf_asn leftAlone len level link linkIndex links lldp_neighbors loader
 	localASN local_asn luksUUID lv majors managed mapped marker matches max maxFrameSize max_skew
 	memAvailableMiB memTotalMiB mem_available_mib member members message method mgmtAddresses min_available_mib
-	min_disk_size_gb minSizeBytes minSizeGB mirroringMode mode module modules mount mountpoint mtu multihop
+	min_disk_size_gb minSizeBytes minSizeGB mirroringMode mode module modules mount mountpoint mountpoints mtu multihop
 	multiplier name native neighbor new nexthop nexthops nic nics nsid ntp num numVFs nvme of offset old onDrift
 	opkssh osFamily outer_format overlay_aggregate overlay_subnet panic param parent parsed partition
 	partitions password path payload_format pci pci_devices peak_used_mib peer phase pid port portDescription
