@@ -273,6 +273,83 @@ func TestISOFirmwareSecureBootRejectsUnsignedKernel(t *testing.T) {
 	}
 }
 
+// TestISOFirmwareSecureBootSRIOV starts the guest test of pkg/sriov
+// (TestLockdownGuest) instead of BOOTy, on the unchanged kernel, modules and
+// tools of the ISO: Secure Boot locks the kernel, the mlx5 settings go
+// through devlink, mstconfig is not called, and new md arrays stay readable
+// for older kernels. QEMU has no ConnectX NIC, so the guest test brings a
+// fake for the devlink parameters.
+func TestISOFirmwareSecureBootSRIOV(t *testing.T) {
+	qemuAvailable(t)
+	iso := bootyISO(t)
+	for _, tool := range []string{"xorriso", "cpio"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			failOrSkipUnsupportedHost(t, "%s not available", tool)
+		}
+	}
+	dir := t.TempDir()
+	run := func(cmd *exec.Cmd) {
+		t.Helper()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", strings.Join(cmd.Args, " "), err, out)
+		}
+	}
+	initrd, grubCfg := filepath.Join(dir, "initrd.img"), filepath.Join(dir, "grub.cfg")
+	run(exec.Command("xorriso", "-osirrox", "on", "-indev", iso,
+		"-extract", "/boot/initrd.img", initrd, "-extract", "/boot/grub/grub.cfg", grubCfg))
+
+	build := exec.Command("go", "test", "-c", "-tags", "kvm_guest", "-o", filepath.Join(dir, "lockdown-guest"), "github.com/telekom/BOOTy/pkg/sriov")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
+	run(build)
+	// An uncompressed archive before the zstd one, like the check ISO.
+	pack := exec.Command("cpio", "-o", "--quiet", "--format=newc", "--owner=0:0")
+	pack.Dir, pack.Stdin = dir, strings.NewReader("lockdown-guest\n")
+	archive, err := pack.Output()
+	if err != nil {
+		t.Fatalf("cpio: %v", err)
+	}
+	ramdisk, err := os.ReadFile(initrd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := os.ReadFile(grubCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guestCfg := strings.Replace(string(cfg), " loglevel=4 panic=10\n",
+		" loglevel=4 panic=10 rdinit=/lockdown-guest -- -test.v -test.run=TestLockdownGuest\n", 1)
+	if guestCfg == string(cfg) {
+		t.Fatalf("no kernel command line to extend in\n%s", cfg)
+	}
+	guestInitrd, guestGrub := filepath.Join(dir, "guest.img"), filepath.Join(dir, "guest.cfg")
+	if err := errors.Join(os.WriteFile(guestInitrd, append(archive, ramdisk...), 0o644),
+		os.WriteFile(guestGrub, []byte(guestCfg), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	guestISO := filepath.Join(dir, "guest.iso")
+	run(exec.Command("xorriso", "-indev", iso, "-outdev", guestISO, "-boot_image", "any", "replay",
+		"-map", guestInitrd, "/boot/initrd.img", "-map", guestGrub, "/boot/grub/grub.cfg"))
+
+	media := append(isoCDArgs(guestISO), "-device", "e1000e")
+	for _, name := range []string{"md0", "md1"} {
+		disk := filepath.Join(dir, name+".img")
+		if err := errors.Join(os.WriteFile(disk, nil, 0o644), os.Truncate(disk, 64<<20)); err != nil {
+			t.Fatal(err)
+		}
+		media = append(media, "-drive", "if=virtio,format=raw,file="+disk)
+	}
+	out := runQEMUSmoke(t, isoQEMUArgs(t, "secureboot", media), 4*time.Minute, "iso-secureboot-sriov", false)
+	t.Logf("guest console:\n%s", tail(out, 4000))
+	for _, want := range []string{"lockdown=integrity", "mstconfig ran 0 times", "guest checks passed"} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("guest console lacks %q", want)
+		}
+	}
+	if want := os.Getenv("BOOTY_ISO_KERNEL"); want != "" && !strings.Contains(string(out), "guest kernel release="+want+".") {
+		t.Fatalf("the ISO does not boot Linux %s", want)
+	}
+}
+
 // stripAuthenticode removes the PE certificate table (the Authenticode
 // signature) from a kernel image in place.
 func stripAuthenticode(path string) error {

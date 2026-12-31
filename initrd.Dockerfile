@@ -228,6 +228,12 @@ RUN mkdir -p /frr-libs && \
 # trixie: Linux 6.12 LTS with its security updates. It chains to the Debian CA
 # through shim, so it boots with Secure Boot, and its modules are signed with
 # the key built into the kernel, so they load under lockdown.
+# KERNEL_SERIES=6.18 selects the last Debian-signed Linux 6.18 of
+# trixie-backports, for hosts with Secure Boot that need SR-IOV on ConnectX
+# NICs: mlx5_core has the devlink parameters for it since 6.18 (docs/sriov.md).
+# Debian builds no newer 6.18, so this kernel gets no security updates. The
+# package comes from the mirror or, when backports drops it, from
+# snapshot.debian.org; apt checks the same Debian signatures on both.
 # KERNEL_SUITE=trixie-backports selects the newest Debian-signed kernel (7.x).
 # Do not make it the default: md arrays created on Linux 6.19 or later store a
 # logical block size in the superblock, and kernels up to 6.18 (all supported
@@ -237,13 +243,23 @@ RUN mkdir -p /frr-libs && \
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS kernel
 ARG TARGETARCH
 ARG KERNEL_SUITE=
-RUN if [ -n "$KERNEL_SUITE" ]; then \
+ARG KERNEL_SERIES=
+RUN KERNEL_PKG= && \
+    case "$KERNEL_SERIES" in \
+    "") ;; \
+    6.18) KERNEL_SUITE=trixie-backports && \
+        KERNEL_PKG="linux-image-6.18.15+deb13-$TARGETARCH" && \
+        echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20260401T000000Z $KERNEL_SUITE main" \
+            > /etc/apt/sources.list.d/kernel-snapshot.list ;; \
+    *) echo "KERNEL_SERIES must be empty or 6.18, not $KERNEL_SERIES" >&2; exit 1 ;; \
+    esac && \
+    if [ -n "$KERNEL_SUITE" ]; then \
         echo "deb http://deb.debian.org/debian $KERNEL_SUITE main" > /etc/apt/sources.list.d/kernel-suite.list; \
     fi && \
     apt-get -o Acquire::Retries=5 update && \
     apt-get -o Acquire::Retries=5 install -y --no-install-recommends kmod xz-utils && \
     KERNEL_META=$([ "$TARGETARCH" = "arm64" ] && echo "linux-image-arm64" || echo "linux-image-amd64") && \
-    KERNEL_PKG=$(apt-cache depends ${KERNEL_SUITE:+-t "$KERNEL_SUITE"} "$KERNEL_META" | awk '/Depends: linux-image-/{print $2; exit}') && \
+    KERNEL_PKG=${KERNEL_PKG:-$(apt-cache depends ${KERNEL_SUITE:+-t "$KERNEL_SUITE"} "$KERNEL_META" | awk '/Depends: linux-image-/{print $2; exit}')} && \
     test -n "$KERNEL_PKG" && \
     # Newer Debian kernels split linux-image-<ver> into linux-binary (signed
     # vmlinuz), linux-modules and linux-base packages; fetch whichever exist.
@@ -338,6 +354,8 @@ RUN if [ -n "$KERNEL_SUITE" ]; then \
     # initramfs is zstd-compressed as a whole. The signature stays appended.
     find /modules -name '*.ko.xz' -exec xz -d {} + && \
     if ls /modules/*.ko.* >/dev/null 2>&1; then echo "compressed modules left in /modules" >&2; exit 1; fi && \
+    # Linux 6.18 is there for the devlink VF settings of mlx5_core.
+    { [ -z "$KERNEL_SERIES" ] || grep -q "SRIOV is not per PF" /modules/mlx5_core.ko; } && \
     echo "Extracted $(ls /modules/*.ko 2>/dev/null | wc -l) kernel modules of $KVER" && \
     # The kernel packages are unpacked, not installed: record them in dpkg
     # status and .list form for the ramdisk SBOM (--target sbom-inputs).

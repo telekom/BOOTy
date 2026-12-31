@@ -118,7 +118,7 @@ jobs:
       - name: Vet
         env:
           GOOS: linux
-        run: go vet ./... && go vet -tags e2e ./test/e2e/kvm/
+        run: go vet ./... && go vet -tags e2e ./test/e2e/kvm/ && go vet -tags kvm_guest ./pkg/sriov/
 
   kvm-tests:
     name: KVM ${{ matrix.scenario }}
@@ -416,6 +416,18 @@ jobs:
             privileged: true
             setup: |
               docker buildx build --platform linux/amd64 --target iso --build-arg "BOOTY_COMMIT_TIME=$(git log -1 --format=%cI)" --build-arg "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" --output type=local,dest=out-iso -f initrd.Dockerfile .
+          # The same tests on the ISO with Linux 6.18, for SR-IOV on ConnectX
+          # with Secure Boot (docs/sriov.md).
+          - scenario: iso-firmware-linux-6.18
+            qemu_extra: ""
+            test_tag: e2e
+            # The regex is interpolated unquoted into the shell: no ( ) or |.
+            test_regex: "^TestISOFirmware"
+            iso_kernel: "6.18"
+            privileged: true
+            setup: |
+              docker buildx build --platform linux/amd64 --target iso --build-arg KERNEL_SERIES=6.18 --build-arg "BOOTY_COMMIT_TIME=$(git log -1 --format=%cI)" --build-arg "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" --output type=local,dest=out-iso -f initrd.Dockerfile .
+              ls -l out-iso/booty.iso
           # Boots the runner kernel (efivarfs built in). The BOOTy kernel with
           # efivarfs.ko is covered by flavor-storage-controllers under OVMF.
           - scenario: uefi-efi-entries
@@ -1149,6 +1161,7 @@ jobs:
           BOOTY_FLAVOR_KERNEL: ${{ github.workspace }}/out-flavor/vmlinuz
           BOOTY_SPLIT_DIR: ${{ github.workspace }}/out-split
           BOOTY_ISO: ${{ github.workspace }}/out-iso/booty.iso
+          BOOTY_ISO_KERNEL: ${{ matrix.iso_kernel || '' }}
           LUKS_DISK_IMAGE: ${{ matrix.luks_disk && format('{0}/{1}', github.workspace, matrix.luks_disk) || '' }}
           OVMF_VARS: ${{ matrix.ovmf_vars && format('{0}/{1}', github.workspace, matrix.ovmf_vars) || '' }}
           OVMF_CODE: ${{ matrix.ovmf_code || '' }}

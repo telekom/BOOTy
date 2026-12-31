@@ -868,6 +868,12 @@ jobs:
             target: gobgp-iso
             output: booty-gobgp.iso
             artifact: booty-gobgp-amd64.iso
+          # Linux 6.18 for SR-IOV on ConnectX with Secure Boot (docs/sriov.md).
+          - flavor: linux-6.18
+            target: iso
+            output: booty.iso
+            artifact: booty-linux-6.18-amd64.iso
+            kernel_series: "6.18"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -880,7 +886,7 @@ jobs:
         run: |
           VERSION=${GITHUB_REF_NAME#v}
           BUILD_FLAVOR="${{ matrix.flavor }}"
-          if [ "${BUILD_FLAVOR}" = "default" ]; then
+          if [ "${BUILD_FLAVOR}" != "gobgp" ]; then
             BUILD_FLAVOR="full"
           fi
           # The commit time makes the ISO reproducible per commit and gives
@@ -894,6 +900,7 @@ jobs:
             --build-arg "BOOTY_BUILD=${{ github.sha }}" \
             --build-arg "BOOTY_COMMIT_TIME=$(git log -1 --format=%cI)" \
             --build-arg "BOOTY_FLAVOR=${BUILD_FLAVOR}" \
+            --build-arg "KERNEL_SERIES=${{ matrix.kernel_series }}" \
             --output type=local,dest=out-iso \
             -f initrd.Dockerfile .
           mv out-iso/${{ matrix.output }} ${{ matrix.artifact }}
@@ -924,6 +931,9 @@ jobs:
           - flavor: gobgp
             artifact: booty-gobgp-amd64.iso
             tag_suffix: "-gobgp"
+          - flavor: linux-6.18
+            artifact: booty-linux-6.18-amd64.iso
+            tag_suffix: "-linux-6.18"
     permissions:
       contents: read
       packages: write
