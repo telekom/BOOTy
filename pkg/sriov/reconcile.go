@@ -138,9 +138,8 @@ func (r *Reconciler) lockdownBlocks(ctx context.Context, assignments []Assignmen
 		findings := checkFirmware(a, view, conflicts, r.Journal)
 		for i := range findings {
 			f := &findings[i]
-			note := view.notes[f.Setting]
-			if !f.Compliant() && (strings.Contains(note, lockdownCode) || f.Status == StatusDrift && view.owner[f.Setting] == nil) {
-				return fmt.Sprintf("%s of %s cannot be: %s", f.Setting, a.PF.Interface, note)
+			if !f.Compliant() && view.owner[f.Setting] == nil {
+				return fmt.Sprintf("%s of %s cannot be: %s", f.Setting, a.PF.Interface, view.notes[f.Setting])
 			}
 		}
 	}
@@ -241,6 +240,7 @@ func (r *Reconciler) store(ctx context.Context, b FirmwareBackend, a Assignment,
 // RaiseMaxVFs stores the VF limit n on every port whose stored limit is
 // lower (the active one, when no backend can read the stored one). It leaves
 // the SR-IOV enable as it is. Every port is read before the first write.
+// changed is also true when a write failed.
 func RaiseMaxVFs(ctx context.Context, log *slog.Logger, backends []FirmwareBackend, pfs []PF, n int) (changed bool, err error) {
 	want := &FirmwareSettings{MaxVFs: &n}
 	type target struct {
@@ -268,10 +268,10 @@ func RaiseMaxVFs(ctx context.Context, log *slog.Logger, backends []FirmwareBacke
 		targets = append(targets, target{pf, owner})
 	}
 	for _, t := range targets {
+		changed = true // also when Apply fails: it can have written
 		if _, err := t.owner.Apply(ctx, t.pf, want); err != nil {
 			return changed, fmt.Errorf("VF limit of %s: %s: %w", t.pf.Interface, t.owner.Name(), err)
 		}
-		changed = true
 		after := readFirmware(ctx, []FirmwareBackend{t.owner}, t.pf, want, ToolsOpenSource)
 		if got := after.stored[SettingMaxVFs]; got != strconv.Itoa(n) {
 			return changed, fmt.Errorf("VF limit of %s: stored %q after the set of %d", t.pf.Interface, got, n)

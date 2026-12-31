@@ -27,28 +27,34 @@ func (d *DevlinkParams) applyVFs(pf *PF, change *FirmwareSettings) error {
 	if pf.Driver != driverMlx5 {
 		return d.storeVFs(pf.PCIAddress, pf, vfState{boolString(change.SRIOVEnabled), intString(change.MaxVFs)})
 	}
-	target, ok, err := d.vfState(pf.Bus, pf.PCIAddress)
+	own, ok, err := d.vfState(pf.Bus, pf.PCIAddress)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return fmt.Errorf("driver %s has no devlink parameters %s and %s", pf.Driver, paramEnableSRIOV, paramTotalVFs)
 	}
+	target := own
 	if change.SRIOVEnabled != nil {
 		target.enabled = boolString(change.SRIOVEnabled)
 	}
 	if change.MaxVFs != nil {
 		target.total = intString(change.MaxVFs)
 	}
-	siblings, err := d.siblings(pf)
+	others, err := d.siblings(pf)
 	if err != nil {
 		return err
 	}
 	// For the operator, if the host loses power between the writes.
-	slog.Info("VF settings of the other ports before the change", "interface", pf.Interface, "detail", fmt.Sprintf("%+v", siblings))
+	slog.Info("VF settings of the adapter before the change", "interface", pf.Interface,
+		"detail", fmt.Sprintf("%s:%+v other ports:%+v", pf.PCIAddress, own, others))
 	errs := []error{d.storeVFs(pf.PCIAddress, pf, target)}
-	// Also after an error: the first write can have switched the adapter.
-	for addr, before := range siblings {
+	// The first write can have switched the adapter, so after an error the
+	// port needs its earlier values back, too.
+	if errs[0] != nil {
+		errs = append(errs, d.restoreVFs(pf.PCIAddress, pf, own))
+	}
+	for addr, before := range others {
 		errs = append(errs, d.restoreVFs(addr, pf, before))
 	}
 	return errors.Join(errs...)
@@ -82,14 +88,15 @@ func (d *DevlinkParams) siblings(pf *PF) (map[string]vfState, error) {
 }
 
 // vfState reads the stored VF settings of a PCI function; ok is false when
-// it does not have both parameters.
+// it does not have both parameters. A failed register read (EOPNOTSUPP) is an
+// error: the function has settings that BOOTy would lose.
 func (d *DevlinkParams) vfState(bus, addr string) (s vfState, ok bool, err error) {
 	for _, p := range []struct {
 		name string
 		out  *string
 	}{{paramEnableSRIOV, &s.enabled}, {paramTotalVFs, &s.total}} {
 		param, err := d.get(bus, addr, p.name)
-		if err != nil && !paramMissing(err) {
+		if err != nil && (!paramMissing(err) || errors.Is(err, unix.EOPNOTSUPP)) {
 			return s, false, fmt.Errorf("devlink param %s: %w", p.name, err)
 		}
 		if err != nil {
@@ -102,10 +109,11 @@ func (d *DevlinkParams) vfState(bus, addr string) (s vfState, ok bool, err error
 	return s, true, nil
 }
 
-// storeVFs writes the set fields. The VF limit goes first: the kernel checks
-// it against the limit of the device before it writes anything.
+// storeVFs writes the set fields. The enable goes first: after a half write
+// the limit is then still the wrong one, so the next run sees it and repairs
+// the port. NUM_VFS_MODE=raise looks only at the limit.
 func (d *DevlinkParams) storeVFs(addr string, pf *PF, s vfState) error {
-	for _, p := range []Setting{{paramTotalVFs, s.total}, {paramEnableSRIOV, s.enabled}} {
+	for _, p := range []Setting{{paramEnableSRIOV, s.enabled}, {paramTotalVFs, s.total}} {
 		if p.Value == "" {
 			continue
 		}
@@ -125,8 +133,8 @@ func (d *DevlinkParams) storeVFs(addr string, pf *PF, s vfState) error {
 	return nil
 }
 
-// restoreVFs writes the earlier VF settings of another port of the adapter
-// when the change of this port replaced them, and checks the result.
+// restoreVFs writes the earlier VF settings of a port of the adapter when the
+// change replaced them, and checks the result.
 func (d *DevlinkParams) restoreVFs(addr string, pf *PF, before vfState) error {
 	now, ok, err := d.vfState(pf.Bus, addr)
 	if err == nil && ok && now == before {

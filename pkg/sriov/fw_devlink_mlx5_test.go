@@ -126,7 +126,7 @@ func TestMlx5KeepsOtherPort(t *testing.T) {
 	if a, b := n.stored("0000:3b:00.0"), n.stored("0000:3b:00.1"); a != (mlx5VFs{true, 64}) || b != (mlx5VFs{true, 8}) {
 		t.Fatalf("port 0 %+v, port 1 %+v", a, b)
 	}
-	want := []string{"0 total_vfs=64", "0 enable_sriov=true", "1 total_vfs=8", "1 enable_sriov=true"}
+	want := []string{"0 enable_sriov=true", "0 total_vfs=64", "1 enable_sriov=true", "1 total_vfs=8"}
 	if !reflect.DeepEqual(n.sets, want) {
 		t.Fatalf("sets %v, want %v", n.sets, want)
 	}
@@ -135,14 +135,14 @@ func TestMlx5KeepsOtherPort(t *testing.T) {
 	if _, err := n.backend().Apply(context.Background(), &p0, &FirmwareSettings{SRIOVEnabled: ptr(false)}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"0 total_vfs=64", "0 enable_sriov=false"}; !reflect.DeepEqual(n.sets, want) {
+	if want := []string{"0 enable_sriov=false", "0 total_vfs=64"}; !reflect.DeepEqual(n.sets, want) {
 		t.Fatalf("sets %v, want %v", n.sets, want)
 	}
 }
 
-// TestMlx5Refused: a NIC without VF settings per PF and a limit above the
-// device maximum are refused before anything is written, and a failed write
-// still leaves the other port as it was.
+// TestMlx5Refused: a NIC without VF settings per PF is refused before
+// anything is written, and after a limit above the device maximum or a failed
+// write both ports have their earlier values.
 func TestMlx5Refused(t *testing.T) {
 	p0, _ := mlx5Ports()
 	change := &FirmwareSettings{SRIOVEnabled: ptr(true), MaxVFs: ptr(64)}
@@ -158,7 +158,8 @@ func TestMlx5Refused(t *testing.T) {
 	}
 
 	n = newMlx5NIC()
-	if _, err := n.backend().Apply(context.Background(), &p0, &FirmwareSettings{MaxVFs: ptr(1000)}); !errors.Is(err, unix.EINVAL) || len(n.sets) != 0 {
+	if _, err := n.backend().Apply(context.Background(), &p0, &FirmwareSettings{MaxVFs: ptr(1000)}); !errors.Is(err, unix.EINVAL) ||
+		n.stored("0000:3b:00.0") != (mlx5VFs{true, 8}) || n.stored("0000:3b:00.1") != (mlx5VFs{true, 8}) {
 		t.Fatalf("limit above the maximum: %v sets %v", err, n.sets)
 	}
 
@@ -337,6 +338,66 @@ func TestLockdownBlocksWithoutMstconfig(t *testing.T) {
 	p := Profile{Name: "p", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{MaxVFs: ptr(64), LinkType: "ib"}}
 	_, _, err := runReconcile(t, &Config{NICTools: ToolsKernel, Profiles: []Profile{p}}, []PF{p0}, n.backend(), NewMstconfig(&fakeCmd{}))
 	if err == nil || len(n.sets) != 0 {
+		t.Fatalf("%v sets %v", err, n.sets)
+	}
+}
+
+// TestRaiseAfterHalfWrite: a run that fails between the two writes of a port
+// must not make the next run report success with SR-IOV off.
+func TestRaiseAfterHalfWrite(t *testing.T) {
+	lockKernel(t)
+	for _, failing := range []string{"0000:3b:00.0 enable_sriov", "0000:3b:00.0 total_vfs"} {
+		n := newMlx5NIC()
+		p0, p1 := mlx5Ports()
+		raise := func() (bool, error) {
+			return RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{n.backend()}, []PF{p0, p1}, 32)
+		}
+		n.setErr[failing] = unix.EIO
+		if changed, err := raise(); !errors.Is(err, unix.EIO) || !changed {
+			t.Fatalf("%s: changed %v, %v", failing, changed, err)
+		}
+		delete(n.setErr, failing)
+		if _, err := raise(); err != nil {
+			t.Fatalf("%s, second run: %v", failing, err)
+		}
+		for addr := range n.pf {
+			if n.stored(addr) != (mlx5VFs{true, 32}) {
+				t.Errorf("%s: %s stored %+v", failing, addr, n.stored(addr))
+			}
+		}
+	}
+}
+
+// TestMlx5SiblingReadFails: the driver reports a failed register read as
+// EOPNOTSUPP. The other port then has settings that BOOTy would lose, so it
+// writes nothing. A function without the parameters is no such port.
+func TestMlx5SiblingReadFails(t *testing.T) {
+	p0, _ := mlx5Ports()
+	for errno, wantErr := range map[unix.Errno]bool{unix.EOPNOTSUPP: true, unix.EINVAL: false, unix.ENODEV: false} {
+		n := newMlx5NIC()
+		b := n.backend()
+		b.get = func(bus, addr, name string) (*netlink.DevlinkParam, error) {
+			if addr != p0.PCIAddress {
+				return nil, errno
+			}
+			return n.get(bus, addr, name)
+		}
+		_, err := b.Apply(context.Background(), &p0, &FirmwareSettings{MaxVFs: ptr(64)})
+		if (err != nil) != wantErr || wantErr != (len(n.sets) == 0) {
+			t.Errorf("%v: %v sets %v", errno, err, n.sets)
+		}
+	}
+}
+
+// TestLockdownBlocksUnverified: a setting that nobody can read stops the run
+// before the first write, too.
+func TestLockdownBlocksUnverified(t *testing.T) {
+	lockKernel(t)
+	n := newMlx5NIC()
+	p0, _ := mlx5Ports()
+	p := Profile{Name: "p", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{MaxVFs: ptr(64),
+		DevlinkParams: []Setting{{"enable_sriov", "true"}}}}
+	if _, _, err := runReconcile(t, &Config{Profiles: []Profile{p}}, []PF{p0}, n.backend()); err == nil || len(n.sets) != 0 {
 		t.Fatalf("%v sets %v", err, n.sets)
 	}
 }

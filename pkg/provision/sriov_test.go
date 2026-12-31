@@ -277,6 +277,7 @@ func TestSetupMellanoxUnderLockdown(t *testing.T) {
 		{"set without NUM_VFS", config.NumVFsModeSet, 0, nil, nil, 0, 0, false},
 		{"set", config.NumVFsModeSet, 16, &sriov.Result{Reboot: true}, nil, 16, 4, false},
 		{"raise", config.NumVFsModeRaise, 0, &sriov.Result{Reboot: true}, nil, 32, 2, false},
+		{"raise half", config.NumVFsModeRaise, 0, &sriov.Result{Reboot: true}, errors.New("EIO"), 32, 2, true},
 		{"raise blocked", config.NumVFsModeRaise, 40, &sriov.Result{}, sriov.ErrFirmwareLockdown, 40, 2, true},
 		{"blocked", config.NumVFsModeSet, 16, finding(sriov.StatusFailed), sriov.ErrFirmwareLockdown, 16, 4, true},
 		{"pending reset", config.NumVFsModeSet, 16, finding(sriov.StatusPendingReset), errors.New("not compliant"), 16, 4, false},
@@ -308,7 +309,7 @@ func TestSetupMellanoxUnderLockdown(t *testing.T) {
 			if (err != nil) != tc.wantErr || gotVFs != tc.wantVFs || gotPorts != tc.wantPorts || len(mstCalls(cmd.calls)) != 0 {
 				t.Fatalf("err %v VFs %d ports %d mstconfig %v", err, gotVFs, gotPorts, mstCalls(cmd.calls))
 			}
-			if want := err == nil && tc.res != nil && (tc.res.Reboot || tc.err != nil); o.FirmwareChanged() != want {
+			if want := tc.res != nil && (tc.res.Reboot || err == nil && tc.err != nil); o.FirmwareChanged() != want {
 				t.Fatalf("FirmwareChanged %v, want %v", o.FirmwareChanged(), want)
 			}
 		})
