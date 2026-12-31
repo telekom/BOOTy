@@ -240,9 +240,11 @@ func (r *Reconciler) store(ctx context.Context, b FirmwareBackend, a Assignment,
 // RaiseMaxVFs stores the VF limit n on every port whose stored limit is
 // lower (the active one, when no backend can read the stored one). It leaves
 // the SR-IOV enable as it is. Every port is read before the first write.
-// changed is also true when a write failed.
+// changed is also true when a write failed. A port that is on now but stored
+// as off fails: that is what a lost write-back of an earlier run looks like,
+// and the installed OS would get no VFs.
 func RaiseMaxVFs(ctx context.Context, log *slog.Logger, backends []FirmwareBackend, pfs []PF, n int) (changed bool, err error) {
-	want := &FirmwareSettings{MaxVFs: &n}
+	on, want := true, &FirmwareSettings{MaxVFs: &n}
 	type target struct {
 		pf    *PF
 		owner FirmwareBackend
@@ -250,7 +252,11 @@ func RaiseMaxVFs(ctx context.Context, log *slog.Logger, backends []FirmwareBacke
 	var targets []target
 	for i := range pfs {
 		pf := &pfs[i]
-		view := readFirmware(ctx, backends, pf, want, ToolsOpenSource)
+		view := readFirmware(ctx, backends, pf, &FirmwareSettings{MaxVFs: &n, SRIOVEnabled: &on}, ToolsOpenSource)
+		if pf.SRIOVCapable && view.stored[SettingSRIOVEnabled] == "false" {
+			return false, fmt.Errorf("SR-IOV of %s is on, but stored as off for the next reset, maybe after a failed change of the adapter; "+
+				"set it with NUM_VFS_MODE=set or a profile with sriovEnabled", pf.Interface)
+		}
 		current := pf.TotalVFs
 		if s := view.stored[SettingMaxVFs]; s != "" {
 			if current, err = strconv.Atoi(s); err != nil {

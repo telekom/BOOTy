@@ -257,10 +257,10 @@ mlx5 stores the VF settings per port through devlink, unlike mstconfig:
 - The first devlink write switches the adapter from the shared `SRIOV_EN` and
   `NUM_OF_VFS` to values per port (NV parameter `PF_NUM_OF_VF_VALID`). BOOTy
   writes the enable and then the limit of the port, and gives the other
-  ports in the PCI slot the values back that they had. If that fails, the run
-  fails and the error names the earlier values. Set them again by hand: a later
-  run does not know them. BOOTy also logs them before the first write. When a
-  port cannot be read, BOOTy writes nothing.
+  ports in the PCI slot the values back that they had. If that fails three
+  times, the run fails and the error names the earlier values. Set them again by
+  hand: a later run does not know them. BOOTy also logs them before the first
+  write. When a port cannot be read, BOOTy writes nothing.
 - A port of the adapter without the mlx5 driver, or in another PCI slot (Socket
   Direct, multi-host), does not get its values back. Set them with a profile.
 - `devlinkParams` does not take `enable_sriov` and `total_vfs` for mlx5, because
@@ -279,9 +279,10 @@ mlx5 stores the VF settings per port through devlink, unlike mstconfig:
   per port`. The driver refuses before it writes to that adapter, but the
   check before the first write cannot see it, so another adapter of the host
   can already have its new values.
-- A `maxVFs` above the limit of the device (`max_vfs_per_pf`) fails with EINVAL.
-  After this and every other failed write BOOTy puts the earlier values of all
-  ports back. The adapter then stays in the mode with values per port.
+- A `maxVFs` above the limit of the device (`max_vfs_per_pf`) fails with EINVAL
+  before the first write.
+- After a failed write BOOTy puts the earlier values of all ports back. The
+  adapter then stays in the mode with values per port.
 
 A stored value takes effect after a firmware reset with a new PCI scan. BOOTy
 reboots for it, as after mstconfig. It does not use `devlink dev reload
@@ -317,7 +318,8 @@ Under kernel lockdown `setup-mellanox` cannot use mstconfig. With
 `nic-firmware-lockdown` reason. A stored value that is not active yet is a
 warning, and the handoff reboots. `NUM_VFS_MODE=raise` stores the limit through
 the same backends, but only on ports with a lower stored limit, and it does not
-turn SR-IOV on. It skips hosts without such a NIC.
+turn SR-IOV on. It skips hosts without such a NIC. It
+fails on a port where SR-IOV is on but stored as off.
 
 ### Runtime settings
 

@@ -30,6 +30,7 @@ type mlx5NIC struct {
 	compress     string
 	sets         []string
 	setErr       map[string]error // by "address name"
+	setFails     map[string]int   // the next n sets fail with EIO
 }
 
 type mlx5VFs struct {
@@ -41,7 +42,7 @@ type mlx5VFs struct {
 // were never set.
 func newMlx5NIC() *mlx5NIC {
 	return &mlx5NIC{shared: mlx5VFs{true, 8}, perPFSupport: true, maxVFs: 127, compress: "balanced",
-		pf: map[string]*mlx5VFs{"0000:3b:00.0": {}, "0000:3b:00.1": {}}, setErr: map[string]error{}}
+		pf: map[string]*mlx5VFs{"0000:3b:00.0": {}, "0000:3b:00.1": {}}, setErr: map[string]error{}, setFails: map[string]int{}}
 }
 
 func (n *mlx5NIC) stored(addr string) mlx5VFs {
@@ -72,11 +73,16 @@ func (n *mlx5NIC) get(_, addr, name string) (*netlink.DevlinkParam, error) {
 }
 
 func (n *mlx5NIC) set(_, addr, name string, cmode uint8, value any) error {
+	// The kernel validates the value before it looks at the mode.
+	if name == "total_vfs" && value.(uint32)&0xffff > n.maxVFs {
+		return unix.EINVAL
+	}
 	if cmode != nl.DEVLINK_PARAM_CMODE_PERMANENT {
 		return unix.EOPNOTSUPP
 	}
-	if name == "total_vfs" && value.(uint32) > n.maxVFs {
-		return unix.EINVAL
+	if n.setFails[addr+" "+name] > 0 {
+		n.setFails[addr+" "+name]--
+		return unix.EIO
 	}
 	if err := n.setErr[addr+" "+name]; err != nil {
 		return err
@@ -108,6 +114,9 @@ func mlx5Ports() (p0, p1 PF) {
 // lockKernel makes the tests see a kernel locked down by Secure Boot.
 func lockKernel(t *testing.T) {
 	t.Helper()
+	delay := restoreRetryDelay
+	restoreRetryDelay = 0
+	t.Cleanup(func() { restoreRetryDelay = delay })
 	orig := lockdownFile
 	lockdownFile = lockdownFixture(t, "none [integrity] confidentiality\n")
 	t.Cleanup(func() { lockdownFile = orig })
@@ -140,8 +149,8 @@ func TestMlx5KeepsOtherPort(t *testing.T) {
 	}
 }
 
-// TestMlx5Refused: a NIC without VF settings per PF is refused before
-// anything is written, and after a limit above the device maximum or a failed
+// TestMlx5Refused: a NIC without VF settings per PF and a limit above the
+// device maximum are refused before anything is written, and after a failed
 // write both ports have their earlier values.
 func TestMlx5Refused(t *testing.T) {
 	p0, _ := mlx5Ports()
@@ -157,16 +166,24 @@ func TestMlx5Refused(t *testing.T) {
 		t.Fatalf("no per-PF support: %v sets %v", err, n.sets)
 	}
 
-	n = newMlx5NIC()
-	if _, err := n.backend().Apply(context.Background(), &p0, &FirmwareSettings{MaxVFs: ptr(1000)}); !errors.Is(err, unix.EINVAL) ||
-		n.stored("0000:3b:00.0") != (mlx5VFs{true, 8}) || n.stored("0000:3b:00.1") != (mlx5VFs{true, 8}) {
-		t.Fatalf("limit above the maximum: %v sets %v", err, n.sets)
+	for _, limit := range []int{1000, 65600} {
+		n = newMlx5NIC()
+		if _, err := n.backend().Apply(context.Background(), &p0, &FirmwareSettings{MaxVFs: ptr(limit)}); !errors.Is(err, unix.EINVAL) || len(n.sets) != 0 || n.perPF {
+			t.Fatalf("limit %d above the maximum: %v sets %v", limit, err, n.sets)
+		}
 	}
 
 	n = newMlx5NIC()
 	n.setErr["0000:3b:00.0 enable_sriov"] = unix.EIO
 	if _, err := n.backend().Apply(context.Background(), &p0, change); !errors.Is(err, unix.EIO) || n.stored("0000:3b:00.1") != (mlx5VFs{true, 8}) {
 		t.Fatalf("half write: %v port 1 %+v", err, n.stored("0000:3b:00.1"))
+	}
+
+	n = newMlx5NIC()
+	n.setFails["0000:3b:00.0 total_vfs"] = 1
+	if _, err := n.backend().Apply(context.Background(), &p0, change); !errors.Is(err, unix.EIO) ||
+		n.stored("0000:3b:00.0") != (mlx5VFs{true, 8}) || n.stored("0000:3b:00.1") != (mlx5VFs{true, 8}) {
+		t.Fatalf("failed limit: %v port 0 %+v port 1 %+v", err, n.stored("0000:3b:00.0"), n.stored("0000:3b:00.1"))
 	}
 
 	n = newMlx5NIC()
@@ -298,6 +315,7 @@ func TestRaiseMaxVFs(t *testing.T) {
 	raise := func(n *mlx5NIC, limit int) (bool, error) {
 		p0, p1 := mlx5Ports()
 		p0.TotalVFs, p1.TotalVFs = 8, 8
+		p0.SRIOVCapable, p1.SRIOVCapable = n.shared.enabled, n.shared.enabled
 		return RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{n.backend(), NewMstconfig(&fakeCmd{})}, []PF{p0, p1}, limit)
 	}
 	n := newMlx5NIC()
@@ -399,5 +417,48 @@ func TestLockdownBlocksUnverified(t *testing.T) {
 		DevlinkParams: []Setting{{"enable_sriov", "true"}}}}
 	if _, _, err := runReconcile(t, &Config{Profiles: []Profile{p}}, []PF{p0}, n.backend()); err == nil || len(n.sets) != 0 {
 		t.Fatalf("%v sets %v", err, n.sets)
+	}
+}
+
+// TestRestoreOtherPort: the write-back of the other port is tried again, also
+// when the first read after the switch fails. When it fails for good, a later
+// raise must not report success with SR-IOV off on that port.
+func TestRestoreOtherPort(t *testing.T) {
+	lockKernel(t)
+	p0, p1 := mlx5Ports()
+	raise := func(b *DevlinkParams) error {
+		_, err := RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{b}, []PF{p0, p1}, 32)
+		return err
+	}
+	const port1 = "0000:3b:00.1"
+
+	n := newMlx5NIC()
+	n.setFails[port1+" enable_sriov"] = 2
+	if err := raise(n.backend()); err != nil || n.stored(port1) != (mlx5VFs{true, 32}) {
+		t.Errorf("two failed writes: %v stored %+v", err, n.stored(port1))
+	}
+
+	n = newMlx5NIC()
+	b, failed := n.backend(), false
+	b.get = func(bus, addr, name string) (*netlink.DevlinkParam, error) {
+		if addr == port1 && n.perPF && !failed {
+			failed = true
+			return nil, unix.EOPNOTSUPP
+		}
+		return n.get(bus, addr, name)
+	}
+	if _, err := b.Apply(context.Background(), &p0, &FirmwareSettings{MaxVFs: ptr(32)}); err != nil || !failed ||
+		n.stored(port1) != (mlx5VFs{true, 8}) {
+		t.Errorf("one failed read: %v stored %+v", err, n.stored(port1))
+	}
+
+	n = newMlx5NIC()
+	n.setErr[port1+" enable_sriov"] = unix.EIO
+	if err := raise(n.backend()); !errors.Is(err, unix.EIO) {
+		t.Errorf("failed for good: %v", err)
+	}
+	delete(n.setErr, port1+" enable_sriov")
+	if err := raise(n.backend()); err == nil || !strings.Contains(err.Error(), "stored as off") {
+		t.Errorf("raise with a lost port: %v stored %+v", err, n.stored(port1))
 	}
 }

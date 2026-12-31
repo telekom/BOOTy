@@ -8,9 +8,17 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 )
+
+// restoreAttempts is how often BOOTy writes the earlier values of a port.
+const restoreAttempts = 3
+
+// restoreRetryDelay is the pause between two attempts. Tests shorten it.
+var restoreRetryDelay = time.Second
 
 // vfState is the stored SR-IOV enable and VF limit of one PCI function.
 type vfState struct{ enabled, total string }
@@ -40,6 +48,9 @@ func (d *DevlinkParams) applyVFs(pf *PF, change *FirmwareSettings) error {
 	}
 	if change.MaxVFs != nil {
 		target.total = intString(change.MaxVFs)
+		if err := d.checkVFLimit(pf, *change.MaxVFs); err != nil {
+			return err
+		}
 	}
 	others, err := d.siblings(pf)
 	if err != nil {
@@ -58,6 +69,37 @@ func (d *DevlinkParams) applyVFs(pf *PF, change *FirmwareSettings) error {
 		errs = append(errs, d.restoreVFs(addr, pf, before))
 	}
 	return errors.Join(errs...)
+}
+
+// checkVFLimit asks the driver whether the device allows n VFs, without a
+// write. The kernel (devlink_param.c, 6.18 and 7.3) lets the driver validate
+// the value, which for total_vfs only reads the limit of the device, and then
+// refuses a configuration mode that the parameter does not have: EINVAL above
+// the limit, else EOPNOTSUPP. A kernel that checks the mode first gives
+// EOPNOTSUPP always, and the write itself then finds the limit. With a
+// runtime mode the probe would be a real write, so there is none then.
+func (d *DevlinkParams) checkVFLimit(pf *PF, n int) error {
+	p, err := d.get(pf.Bus, pf.PCIAddress, paramTotalVFs)
+	if err != nil {
+		return fmt.Errorf("devlink param %s: %w", paramTotalVFs, err)
+	}
+	for _, v := range p.Values {
+		if v.CMODE == nl.DEVLINK_PARAM_CMODE_RUNTIME {
+			return nil
+		}
+	}
+	v, err := paramValue(p.Type, strconv.Itoa(n))
+	if err != nil {
+		return fmt.Errorf("devlink param %s: %w", paramTotalVFs, err)
+	}
+	err = d.set(pf.Bus, pf.PCIAddress, paramTotalVFs, nl.DEVLINK_PARAM_CMODE_RUNTIME, v)
+	if n > maxVFCount { // mlx5 compares and stores only 16 bits
+		err = unix.EINVAL
+	}
+	if errors.Is(err, unix.EINVAL) {
+		return fmt.Errorf("%d VFs are more than the device allows: %w", n, err)
+	}
+	return nil
 }
 
 // siblings reads the VF settings of the other PFs in the PCI slot. A
@@ -134,23 +176,29 @@ func (d *DevlinkParams) storeVFs(addr string, pf *PF, s vfState) error {
 }
 
 // restoreVFs writes the earlier VF settings of a port of the adapter when the
-// change replaced them, and checks the result.
+// change replaced them, and checks the result. It tries again, because the
+// next run takes the values it then finds for the earlier ones.
 func (d *DevlinkParams) restoreVFs(addr string, pf *PF, before vfState) error {
-	now, ok, err := d.vfState(pf.Bus, addr)
-	if err == nil && ok && now == before {
+	if now, ok, err := d.vfState(pf.Bus, addr); err == nil && ok && now == before {
 		return nil
 	}
-	if err == nil {
-		err = d.storeVFs(addr, pf, before)
-	}
-	if err == nil {
-		now, _, err = d.vfState(pf.Bus, addr)
-	}
-	if err == nil && now != before {
+	// Also when the read failed: the port can have lost its settings.
+	var err error
+	for attempt := range restoreAttempts {
+		if attempt > 0 {
+			time.Sleep(restoreRetryDelay)
+		}
+		if err = d.storeVFs(addr, pf, before); err != nil {
+			continue
+		}
+		var now vfState
+		if now, _, err = d.vfState(pf.Bus, addr); err != nil {
+			continue
+		}
+		if now == before {
+			return nil
+		}
 		err = fmt.Errorf("stored %+v", now)
 	}
-	if err != nil {
-		return fmt.Errorf("keep the VF settings %+v of port %s of the adapter: %w", before, addr, err)
-	}
-	return nil
+	return fmt.Errorf("keep the VF settings %+v of port %s of the adapter: %w", before, addr, err)
 }
