@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
@@ -322,6 +323,24 @@ type ukiDBXUpdate struct {
 // secureboot-db.
 const ukiDBXUpdateFile = "/usr/share/secureboot/updates/dbx/booty-e2e-dbxupdate.bin"
 
+// ukiDBXUpdateTime is the signed timestamp of the update. It is fixed, so the
+// test does not depend on the date, and it is 31 January, so a month that is
+// one too low is invalid on every run.
+const ukiDBXUpdateTime = "2026-01-31 12:00:00"
+
+// requireEFITime fails unless b starts with want as an EFI_TIME: the year
+// (uint16), then month (1 to 12), day, hour, minute and second.
+func requireEFITime(t *testing.T, b []byte, want string) {
+	t.Helper()
+	if len(b) < 16 {
+		t.Fatalf("%d bytes: too short for an EFI_TIME", len(b))
+	}
+	got := fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d", binary.LittleEndian.Uint16(b), b[2], b[3], b[4], b[5], b[6])
+	if got != want {
+		t.Fatalf("EFI_TIME of the update = %s, want %s", got, want)
+	}
+}
+
 func newUKIDBXUpdate(t *testing.T, dir string) ukiDBXUpdate {
 	t.Helper()
 	u := ukiDBXUpdate{kek: newUKIKeys(t, dir, "kek-")}
@@ -332,9 +351,11 @@ func newUKIDBXUpdate(t *testing.T, dir string) ukiDBXUpdate {
 }
 
 // addUKIDBXUpdate installs secureboot-db, whose unit runs sbkeysync on the
-// first boot, and signs the update with sbvarsign (sbsigntool, installed
-// with the UKI tools): EFI_VARIABLE_AUTHENTICATION_2 with append write, as
-// the dbxupdate files of secureboot-db.
+// first boot, and signs the update with sign-efi-sig-list (efitools):
+// EFI_VARIABLE_AUTHENTICATION_2 with append write, as the dbxupdate files of
+// secureboot-db. Not sbvarsign: it has no timestamp option and writes the
+// current month as 0 to 11, so virt-fw-vars can not read the variables when
+// that is no valid date: all of January, 29 to 31 March, 31 December, etc.
 func addUKIDBXUpdate(t *testing.T, mnt string, chroot func(desc, script string), u ukiDBXUpdate) {
 	t.Helper()
 	// EFI_SIGNATURE_LIST: EFI_CERT_SHA256_GUID, list size, header size 0,
@@ -347,10 +368,11 @@ func addUKIDBXUpdate(t *testing.T, mnt string, chroot func(desc, script string),
 	luksWriteImageFile(t, mnt, "run/kek.crt", readFile(t, u.kek.sbCert), 0o644)
 	luksWriteImageFile(t, mnt, "etc/booty-e2e-dbx-hash", []byte(hex.EncodeToString(u.hash[:])), 0o644)
 	chroot("add a dbx update signed by the test KEK", "export DEBIAN_FRONTEND=noninteractive; "+
-		"apt-get install -y -q --no-install-recommends secureboot-db; apt-get clean; "+
+		"apt-get install -y -q --no-install-recommends secureboot-db efitools; apt-get clean; "+
 		"mkdir -p "+filepath.Dir(ukiDBXUpdateFile)+"; ls -l "+filepath.Dir(ukiDBXUpdateFile)+"; "+
-		"sbvarsign --key /run/kek.key --cert /run/kek.crt --output "+ukiDBXUpdateFile+" dbx /run/booty-dbx.esl; "+
+		"sign-efi-sig-list -a -t '"+ukiDBXUpdateTime+"' -k /run/kek.key -c /run/kek.crt dbx /run/booty-dbx.esl "+ukiDBXUpdateFile+"; "+
 		"rm /run/kek.key /run/kek.crt /run/booty-dbx.esl")
+	requireEFITime(t, readFile(t, filepath.Join(mnt, ukiDBXUpdateFile)), ukiDBXUpdateTime)
 }
 
 // ukiESPScript gives the raw image $1 the layout of the UKI image flavour:

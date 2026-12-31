@@ -1130,7 +1130,7 @@ signature; OVMF with the Microsoft keys and swtpm.
   [Secure Boot database updates](#secure-boot-database-updates): the test
   enrolls a test `KEK` in the OVMF variables and gives the image
   (with `secureboot-db`) a `dbx` update with a new SHA-256 entry, signed by
-  that `KEK` with `sbvarsign`. BOOTy logs `Secure Boot update applied`;
+  that `KEK` with `sign-efi-sig-list`. BOOTy logs `Secure Boot update applied`;
   on the first boot the entry is in `dbx` and `sbkeysync` inserts nothing,
   and the second boot unlocks without a prompt.
 - ci: BOOTy leaves the UKI as it is; the first Secure Boot boot binds; an
