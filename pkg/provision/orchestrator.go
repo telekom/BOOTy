@@ -1830,15 +1830,45 @@ func (o *Orchestrator) writeFstab(ctx context.Context) error {
 		fstab += disk.GenerateLVMFstab(layout.LVM)
 	}
 
-	fstabPath := filepath.Join(o.config.rootDir, "etc", "fstab")
-	if err := os.MkdirAll(filepath.Dir(fstabPath), 0o755); err != nil {
-		return fmt.Errorf("creating fstab directory: %w", err)
+	image, err := readTargetFstab(o.config.rootDir)
+	if err != nil {
+		return err
 	}
-	if err := os.WriteFile(fstabPath, []byte(fstab), 0o644); err != nil {
+	fstab += imageTmpfsEntries(string(image), fstab)
+
+	// Atomic, so that a failed write leaves the image entries for a resume.
+	if err := writeTargetRootFile(o.config.rootDir, filepath.Join(o.config.rootDir, "etc", "fstab"), []byte(fstab)); err != nil {
 		return fmt.Errorf("writing fstab: %w", err)
 	}
 	o.log.Info("generated fstab for custom layout")
 	return nil
+}
+
+// imageTmpfsEntries returns the tmpfs lines of the image fstab whose
+// mountpoint has no entry in the generated one. A layout cannot declare
+// tmpfs, so replacing the file would drop for example the nodev,nosuid,noexec
+// of /dev/shm. The first line of a repeated mountpoint wins, as in systemd.
+func imageTmpfsEntries(image, generated string) string {
+	seen := map[string]bool{}
+	for line := range strings.Lines(generated) {
+		if fields := strings.Fields(line); len(fields) >= 2 && !strings.HasPrefix(fields[0], "#") {
+			seen[filepath.Clean(decodeFstabField(fields[1]))] = true
+		}
+	}
+	var kept strings.Builder
+	for line := range strings.Lines(image) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || strings.HasPrefix(fields[0], "#") || fields[2] != "tmpfs" {
+			continue
+		}
+		mountpoint := filepath.Clean(decodeFstabField(fields[1]))
+		if !filepath.IsAbs(mountpoint) || seen[mountpoint] {
+			continue
+		}
+		seen[mountpoint] = true
+		kept.WriteString(strings.TrimSpace(line) + "\n")
+	}
+	return kept.String()
 }
 
 func (o *Orchestrator) shouldDetectPartitionLayoutRootFilesystem() bool {

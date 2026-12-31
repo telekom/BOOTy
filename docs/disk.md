@@ -540,6 +540,13 @@ replaces the default, for example `nodev,nosuid,noexec`. BOOTy writes the
 entries in layout order, partitions first; systemd orders nested mounts
 itself.
 
+A layout cannot declare `tmpfs`, so BOOTy keeps the `tmpfs` lines of the image
+`/etc/fstab`, for example `/dev/shm` with `nodev,nosuid,noexec`, and appends
+them. A mountpoint of the layout replaces the `tmpfs` line for the same path,
+and the first line of a repeated mountpoint is kept. All other lines of the
+image are dropped. An image `/etc/fstab` that is an absolute symlink or a
+symlink out of the root fails in `write-fstab`. This also applies to A/B mode.
+
 BOOTy writes only the image root into the layout; the ESP of the image is
 not copied. `install-efi-fallback` puts BOOTy's removable fallback loader
 (`EFI/BOOT/BOOTX64.EFI` or `BOOTAA64.EFI`, with a `grub.cfg` that loads the

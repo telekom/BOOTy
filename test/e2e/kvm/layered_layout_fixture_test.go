@@ -31,6 +31,11 @@ import (
 // description, relative to the root.
 const layeredLayoutJSONPath = "usr/lib/booty/partition-layout.json"
 
+// layeredFstabShm is the image fstab line that a layout cannot declare and
+// BOOTy has to keep. The fixture also has a tmpfs /tmp, which the layouts
+// replace with a partition.
+const layeredFstabShm = "tmpfs /dev/shm tmpfs defaults,nodev,nosuid,noexec 0 0"
+
 // layeredLayoutJSON describes the CIS-like layout of the fixture, with the
 // nested mountpoints in a different order than their parents.
 const layeredLayoutJSON = `{
@@ -159,6 +164,7 @@ func createLayeredLayoutTestDiskImage(t *testing.T, sizeMB int) string {
 		for _, e := range layeredLayoutEntries() {
 			writeLayeredEntry(t, root, &e)
 		}
+		writeFile(t, filepath.Join(root, "etc", "fstab"), layeredFstabShm+"\ntmpfs /tmp tmpfs defaults 0 0\n")
 	})
 	return rawPath
 }

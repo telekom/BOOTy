@@ -107,10 +107,14 @@ func TestLayeredLayoutSystemABVM(t *testing.T) {
 		"PARTLABEL=BOOTY-HOME\t/home\text4",
 		"PARTLABEL=BOOTY-TMP\t/tmp\text4",
 		"PARTLABEL=BOOTY-DATA\t/var\text4",
+		layeredFstabShm,
 	} {
 		if !strings.Contains(fstab, want) {
 			t.Errorf("system-ab fstab missing %q:\n%s", want, fstab)
 		}
+	}
+	if strings.Contains(fstab, "tmpfs /tmp ") {
+		t.Errorf("fstab keeps the image tmpfs /tmp next to the layout partition:\n%s", fstab)
 	}
 	// The slot is a block copy of the image root: the files below the data
 	// mountpoints stay there, with all metadata, under the mounts.
@@ -174,10 +178,14 @@ func TestLayeredLayoutPartitionLayoutVM(t *testing.T) {
 		"PARTLABEL=VAR\t/var\text4\tnodev,nosuid\t0\t2",
 		"PARTLABEL=HOME\t/home\text4\tnodev,nosuid\t0\t2",
 		"PARTLABEL=TMP\t/tmp\text4\tnodev,nosuid,noexec\t0\t2",
+		layeredFstabShm,
 	} {
 		if !strings.Contains(fstab, want) {
 			t.Errorf("fstab missing %q:\n%s", want, fstab)
 		}
+	}
+	if strings.Contains(fstab, "tmpfs /tmp ") {
+		t.Errorf("fstab keeps the image tmpfs /tmp next to the layout partition:\n%s", fstab)
 	}
 	// The root is a block copy of the image root and keeps everything.
 	assertLayeredEntries(t, root, "", false, layeredCheck{})
