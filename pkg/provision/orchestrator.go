@@ -1830,15 +1830,83 @@ func (o *Orchestrator) writeFstab(ctx context.Context) error {
 		fstab += disk.GenerateLVMFstab(layout.LVM)
 	}
 
-	fstabPath := filepath.Join(o.config.rootDir, "etc", "fstab")
-	if err := os.MkdirAll(filepath.Dir(fstabPath), 0o755); err != nil {
-		return fmt.Errorf("creating fstab directory: %w", err)
+	imageFstab, err := readTargetFstab(o.config.rootDir)
+	if err != nil {
+		return err
 	}
-	if err := os.WriteFile(fstabPath, []byte(fstab), 0o644); err != nil {
+	kept, mountpoints := imageTmpfsEntries(string(imageFstab), fstab)
+	if len(mountpoints) > 0 {
+		o.log.Info("keeping the tmpfs entries of the image fstab", "mountpoints", mountpoints)
+		if err := o.createTmpfsMountpoints(mountpoints); err != nil {
+			return err
+		}
+	}
+
+	path := filepath.Join(o.config.rootDir, "etc", "fstab")
+	perm := os.FileMode(0o644)
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		perm = info.Mode().Perm()
+	}
+	// Atomic, so that a failed write leaves the image entries for a resume.
+	if err := writeTargetRootFileMode(o.config.rootDir, path, []byte(fstab+kept), perm); err != nil {
 		return fmt.Errorf("writing fstab: %w", err)
 	}
 	o.log.Info("generated fstab for custom layout")
 	return nil
+}
+
+// createTmpfsMountpoints creates the missing mountpoints of kept tmpfs
+// entries: on a read-only root (system-ab) systemd cannot, and the failed
+// mount would stop the boot. The API filesystems are mounted at boot. A path
+// that cannot be created here, for example below an absolute symlink such as
+// /var/run, is left to systemd.
+func (o *Orchestrator) createTmpfsMountpoints(mountpoints []string) error {
+	root, err := os.OpenRoot(o.config.rootDir)
+	if err != nil {
+		return fmt.Errorf("open target root %s: %w", o.config.rootDir, err)
+	}
+	defer func() { _ = root.Close() }()
+	for _, mountpoint := range mountpoints {
+		rel := strings.TrimPrefix(mountpoint, "/")
+		if top, _, _ := strings.Cut(rel, "/"); slices.Contains([]string{"dev", "proc", "sys", "run"}, top) {
+			continue
+		}
+		if info, err := root.Stat(rel); err == nil && info.IsDir() {
+			continue
+		}
+		if err := root.MkdirAll(rel, 0o755); err != nil {
+			o.log.Warn("cannot create the mountpoint of a tmpfs entry", "mountpoint", mountpoint, "error", err)
+		}
+	}
+	return nil
+}
+
+// imageTmpfsEntries returns the tmpfs lines of the image fstab whose
+// mountpoint has no entry in the generated one, and these mountpoints. A layout cannot declare
+// tmpfs, so replacing the file would drop for example the nodev,nosuid,noexec
+// of /dev/shm. The first line of a repeated mountpoint wins, as in systemd.
+func imageTmpfsEntries(imageFstab, generated string) (entries string, mountpoints []string) {
+	seen := map[string]bool{}
+	for line := range strings.Lines(generated) {
+		if fields := strings.Fields(line); len(fields) >= 2 && !strings.HasPrefix(fields[0], "#") {
+			seen[filepath.Clean(decodeFstabField(fields[1]))] = true
+		}
+	}
+	var kept strings.Builder
+	for line := range strings.Lines(imageFstab) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || strings.HasPrefix(fields[0], "#") || fields[2] != "tmpfs" {
+			continue
+		}
+		mountpoint := filepath.Clean(decodeFstabField(fields[1]))
+		if !filepath.IsAbs(mountpoint) || seen[mountpoint] {
+			continue
+		}
+		seen[mountpoint] = true
+		kept.WriteString(strings.TrimSpace(line) + "\n")
+		mountpoints = append(mountpoints, mountpoint)
+	}
+	return kept.String(), mountpoints
 }
 
 func (o *Orchestrator) shouldDetectPartitionLayoutRootFilesystem() bool {
