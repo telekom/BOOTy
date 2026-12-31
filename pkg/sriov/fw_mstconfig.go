@@ -21,6 +21,9 @@ type Mstconfig struct {
 	// lockdownPath is the kernel lockdown file; under Secure Boot the
 	// kernel forbids the PCI config writes of mstconfig.
 	lockdownPath string
+	// perPort are the PCI functions whose adapter had VF limits per port at
+	// the last Read; Apply goes back to the limit of the whole adapter.
+	perPort map[string]bool
 }
 
 // lockdownFile is the lockdown file of new backends; tests point it at a
@@ -46,7 +49,7 @@ func (m *Mstconfig) Tool() string { return m.tool }
 // Supports implements FirmwareBackend: PCI functions of NVIDIA (Mellanox)
 // adapters with the mlx5 or mlx4 driver.
 func (m *Mstconfig) Supports(pf *PF) bool {
-	return pf.Bus == "pci" && pf.VendorID == "15b3" && (pf.Driver == "mlx5_core" || pf.Driver == "mlx4_core")
+	return pf.Bus == "pci" && pf.VendorID == "15b3" && (pf.Driver == driverMlx5 || pf.Driver == "mlx4_core")
 }
 
 // nvParam is one line of "mstconfig -e query": the default, the current
@@ -174,7 +177,8 @@ func (m *Mstconfig) Read(ctx context.Context, pf *PF, want *FirmwareSettings) (*
 	}
 	if want.MaxVFs != nil {
 		if p := nv(SettingMaxVFs, "NUM_OF_VFS"); p != nil {
-			r.Values.MaxVFs, r.Active.MaxVFs = intPtr(p.next), intPtr(p.current)
+			next, current := m.perPortVFs(pf, params, *p)
+			r.Values.MaxVFs, r.Active.MaxVFs = intPtr(next), intPtr(current)
 		}
 	}
 	if want.LinkType != "" {
@@ -197,6 +201,28 @@ func (m *Mstconfig) Read(ctx context.Context, pf *PF, want *FirmwareSettings) (*
 		r.Unsupported = append(r.Unsupported, Unsupported{settingParamPrefix + s.Name, "a devlink parameter, not NV config"})
 	}
 	return r, nil
+}
+
+// perPortVFs returns the VF limit that counts for the port. With
+// PF_NUM_OF_VF_VALID, which mlx5 sets when devlink writes the limit, that is
+// PF_NUM_OF_VF of the port, and the firmware ignores NUM_OF_VFS.
+func (m *Mstconfig) perPortVFs(pf *PF, params []nvParam, shared nvParam) (next, current string) {
+	next, current = shared.next, shared.current
+	valid, port := findNV(params, "PF_NUM_OF_VF_VALID"), findNV(params, "PF_NUM_OF_VF")
+	if valid == nil || port == nil {
+		return next, current
+	}
+	if m.perPort == nil {
+		m.perPort = map[string]bool{}
+	}
+	m.perPort[pf.PCIAddress] = nvBool(valid.next) == "true"
+	if m.perPort[pf.PCIAddress] {
+		next = port.next
+	}
+	if nvBool(valid.current) == "true" {
+		current = port.current
+	}
+	return next, current
 }
 
 // nvSpell returns the wanted spelling when it names raw, so the drift
@@ -233,6 +259,9 @@ func (m *Mstconfig) Apply(ctx context.Context, pf *PF, change *FirmwareSettings)
 	}
 	if change.MaxVFs != nil {
 		args = append(args, fmt.Sprintf("NUM_OF_VFS=%d", *change.MaxVFs))
+		if m.perPort[pf.PCIAddress] {
+			args = append(args, "PF_NUM_OF_VF_VALID=False")
+		}
 	}
 	if change.LinkType != "" {
 		args = append(args, fmt.Sprintf("LINK_TYPE_P%d=%s", portNumber(pf), strings.ToUpper(change.LinkType)))

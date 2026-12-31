@@ -1,0 +1,145 @@
+//go:build linux
+
+package sriov
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+// vfState is the stored SR-IOV enable and VF limit of one PCI function.
+type vfState struct{ enabled, total string }
+
+// applyVFs stores the SR-IOV enable and the VF limit of the change.
+//
+// mlx5_core writes them per PF: the first write of either parameter switches
+// the whole adapter from the shared values (SRIOV_EN, NUM_OF_VFS) to values
+// per PF (PF_NUM_OF_VF_VALID), and then each PF counts with its own enable
+// and limit, which the firmware may never have set. So BOOTy always writes
+// both parameters of the port, and gives the other ports of the adapter
+// their earlier values back.
+func (d *DevlinkParams) applyVFs(pf *PF, change *FirmwareSettings) error {
+	if pf.Driver != driverMlx5 {
+		return d.storeVFs(pf.PCIAddress, pf, vfState{boolString(change.SRIOVEnabled), intString(change.MaxVFs)})
+	}
+	target, ok, err := d.vfState(pf.Bus, pf.PCIAddress)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("driver %s has no devlink parameters %s and %s", pf.Driver, paramEnableSRIOV, paramTotalVFs)
+	}
+	if change.SRIOVEnabled != nil {
+		target.enabled = boolString(change.SRIOVEnabled)
+	}
+	if change.MaxVFs != nil {
+		target.total = intString(change.MaxVFs)
+	}
+	siblings, err := d.siblings(pf)
+	if err != nil {
+		return err
+	}
+	errs := []error{d.storeVFs(pf.PCIAddress, pf, target)}
+	// Also after an error: the first write can have switched the adapter.
+	for addr, before := range siblings {
+		errs = append(errs, d.restoreVFs(addr, pf, before))
+	}
+	return errors.Join(errs...)
+}
+
+// siblings reads the VF settings of the other PFs in the PCI slot. A
+// function without the parameters is a VF, or has no driver.
+//
+// ponytail: only the PCI slot, like adapterKey. A Socket Direct or multi-host
+// adapter has PFs in other slots or hosts; those keep their per-PF values.
+func (d *DevlinkParams) siblings(pf *PF) (map[string]vfState, error) {
+	out := map[string]vfState{}
+	i := strings.LastIndexByte(pf.PCIAddress, '.')
+	if i < 0 {
+		return out, nil
+	}
+	for fn := range 8 {
+		addr := pf.PCIAddress[:i+1] + strconv.Itoa(fn)
+		if addr == pf.PCIAddress {
+			continue
+		}
+		s, ok, err := d.vfState(pf.Bus, addr)
+		if err != nil {
+			return nil, fmt.Errorf("port %s of the adapter: %w", addr, err)
+		}
+		if ok {
+			out[addr] = s
+		}
+	}
+	return out, nil
+}
+
+// vfState reads the stored VF settings of a PCI function; ok is false when
+// it does not have both parameters.
+func (d *DevlinkParams) vfState(bus, addr string) (s vfState, ok bool, err error) {
+	for _, p := range []struct {
+		name string
+		out  *string
+	}{{paramEnableSRIOV, &s.enabled}, {paramTotalVFs, &s.total}} {
+		param, err := d.get(bus, addr, p.name)
+		if err != nil && !paramMissing(err) {
+			return s, false, fmt.Errorf("devlink param %s: %w", p.name, err)
+		}
+		if err != nil {
+			return s, false, nil //nolint:nilerr // the function has no such parameter
+		}
+		if *p.out, ok = permanentValue(param); !ok {
+			return s, false, nil
+		}
+	}
+	return s, true, nil
+}
+
+// storeVFs writes the set fields. The VF limit goes first: the kernel checks
+// it against the limit of the device before it writes anything.
+func (d *DevlinkParams) storeVFs(addr string, pf *PF, s vfState) error {
+	for _, p := range []Setting{{paramTotalVFs, s.total}, {paramEnableSRIOV, s.enabled}} {
+		if p.Value == "" {
+			continue
+		}
+		err := d.store(pf.Bus, addr, p.Name, p.Value)
+		if pf.Driver == driverMlx5 && errors.Is(err, unix.EOPNOTSUPP) {
+			// "SRIOV is not per PF on this device": refused before any write.
+			err = fmt.Errorf("the NIC firmware has no VF settings per port, which mlx5 needs for devlink: %w", err)
+			if KernelLockdown() != "" {
+				err = fmt.Errorf("%w: %w", err, ErrFirmwareLockdown)
+			}
+			return err
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// restoreVFs writes the earlier VF settings of another port of the adapter
+// when the change of this port replaced them, and checks the result.
+func (d *DevlinkParams) restoreVFs(addr string, pf *PF, before vfState) error {
+	now, ok, err := d.vfState(pf.Bus, addr)
+	if err == nil && ok && now == before {
+		return nil
+	}
+	if err == nil {
+		err = d.storeVFs(addr, pf, before)
+	}
+	if err == nil {
+		now, _, err = d.vfState(pf.Bus, addr)
+	}
+	if err == nil && now != before {
+		err = fmt.Errorf("stored %+v, want %+v", now, before)
+	}
+	if err != nil {
+		return fmt.Errorf("keep the VF settings of port %s of the adapter: %w", addr, err)
+	}
+	return nil
+}

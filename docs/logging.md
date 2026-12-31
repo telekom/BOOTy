@@ -923,6 +923,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `Firmware collection failed, continuing`: `error`
 - `Firmware validation`: `message`, `name`, `status`
 - `Hardware inventory collection failed`: `error`
+- `NUM_VFS is stored, but not active yet`: `error`
 - `No EFI partition found`: `error`
 - `SR-IOV firmware changed: rebooting into the ramdisk to verify the runtime settings`: `status`
 - `SR-IOV inventory after configure-sriov failed`: `error`

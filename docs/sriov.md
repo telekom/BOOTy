@@ -184,14 +184,16 @@ BOOTy logs a summary line `SR-IOV compliance` with the finding counts.
 
 A backend reads and stores the firmware settings of a NIC family. A PF port
 can have several; each setting belongs to the first backend that reads a
-value for it, and its apply goes there. `NIC_TOOLS` decides which backends
-BOOTy may use.
+value for it, and its apply goes there. BOOTy asks them in the order of the
+table, and under [kernel lockdown](#secure-boot-and-kernel-lockdown)
+`devlink` before `mstconfig`. `NIC_TOOLS` decides which backends BOOTy may
+use.
 
 | Backend | `NIC_TOOLS` | NICs | Settings | Takes effect |
 |---------|-------------|------|----------|--------------|
 | `mstconfig` (mstflint) | `opensource` | NVIDIA ConnectX-4 Lx to 8 and BlueField (`mlx5_core`), ConnectX-3 (`mlx4_core`) | `sriovEnabled` (`SRIOV_EN`), `maxVFs` (`NUM_OF_VFS`), `linkType` (`LINK_TYPE_P<port>`), any `nvConfig` parameter, for example `CQE_COMPRESSION`, `FLEX_PARSER_PROFILE_ENABLE`, `NUM_VF_MSIX`, or the BlueField `INTERNAL_CPU_OFFLOAD_ENGINE` (DPU or NIC mode) | after the reboot |
 | `mlxconfig` (MFT) | `vendor` | same, when a site flavor ships MFT and mstconfig is missing | same | after the reboot |
-| `devlink` | `kernel` | every driver with devlink parameters in the permanent mode, for example `bnxt_en` | `sriovEnabled` (generic `enable_sriov`), `devlinkParams` | after the reboot |
+| `devlink` | `kernel` | every driver with devlink parameters in the permanent mode, for example `bnxt_en`, and `mlx5_core` since Linux 6.18 | `sriovEnabled` (generic `enable_sriov`), `maxVFs` (generic `total_vfs`, `mlx5_core`), `nvConfig` `CQE_COMPRESSION` (`cqe_compress_type`, `mlx5_core`), `devlinkParams` | after the reboot |
 | `ethtool` | `opensource` | Intel `ice`, `i40e` | `fwLLDPAgent` (`fw-lldp-agent` on ice, `disable-fw-lldp` inverted on i40e) | at once, no reboot |
 
 `mstconfig -e -d <pci> query` gives the default, the current (active) and
@@ -231,34 +233,61 @@ cannot read or change the ConnectX and BlueField NV configuration.
 | Runtime settings (`sriov_numvfs`, devlink eSwitch, VF attributes) | works |
 | devlink parameters (Broadcom `enable_sriov`, `devlinkParams`) | works |
 | Intel `fwLLDPAgent` (ethtool private flag) | works |
-| ConnectX/BlueField NV config (`sriovEnabled`, `maxVFs`, `linkType`, `nvConfig` through mstconfig or mlxconfig) | blocked |
+| ConnectX/BlueField `sriovEnabled`, `maxVFs`, `NUM_VFS` and `nvConfig` `CQE_COMPRESSION` | works through devlink with a ramdisk kernel of Linux 6.18 or later and a NIC firmware with VF settings per port, else blocked |
+| Other ConnectX/BlueField NV config (`linkType`, any other `nvConfig`) | blocked |
 
-BOOTy asks the devlink backend first, so a setting that the driver also
-offers as a permanent devlink parameter does not need mstconfig. mlx5 has
-no permanent devlink parameter for the SR-IOV enable, the VF limit or the
-link type (check with `devlink dev param show` on the target kernel), so
-these ConnectX settings need mstconfig. Under lockdown BOOTy does not run
-`mstconfig set`; the findings carry the coded reason
+BOOTy asks the device for the parameters, not the kernel for its version. To
+see what a host offers, run `devlink dev param show pci/<address>` on the
+target kernel: `enable_sriov` and `total_vfs` must be there with `cmode
+permanent`. Linux before 6.18 has no such parameter for mlx5 (EINVAL). When
+the NIC firmware refuses the query, the parameter fails with EOPNOTSUPP.
+
+Under lockdown BOOTy uses devlink first, and mstconfig only for settings that
+devlink does not have. For those the findings carry the coded reason
 `nic-firmware-lockdown: NIC firmware change needs Secure Boot off or an
-out-of-band path` instead of a raw `EPERM`. The kernel still shows the
-active values (`sriovTotalVFs`, `linkType`), so a compliant adapter stays
-`ok`, and no verify reboot happens because nothing was stored.
+out-of-band path` instead of a raw `EPERM`. Before the first write BOOTy reads
+every port: when a profile with `onDrift: apply` needs a blocked setting, it
+stores nothing on any port and the run fails with that reason. The kernel
+still shows the active values (`sriovTotalVFs`, `linkType`), so a blocked
+setting that already has the wanted active value stays `ok`.
+
+mlx5 stores the VF settings per port through devlink, unlike mstconfig:
+
+- The first devlink write switches the adapter from the shared `SRIOV_EN` and
+  `NUM_OF_VFS` to values per port (NV parameter `PF_NUM_OF_VF_VALID`). BOOTy
+  writes the enable and the limit of the port together, and gives the other
+  ports in the PCI slot the values back that they had.
+- After that the firmware ignores `NUM_OF_VFS`. The mstconfig backend reads
+  `PF_NUM_OF_VF` then, so a profile gives the same findings with and without
+  Secure Boot. When it changes the limit, it goes back to the shared value.
+  Tools that only write `NUM_OF_VFS` (`NUM_VFS` without lockdown, or a service
+  of the installed OS) have no effect while `PF_NUM_OF_VF_VALID` is set. Clear
+  it with `mstconfig -d <pci> set PF_NUM_OF_VF_VALID=False`.
+- For that reason mstconfig stays first without lockdown.
+- A NIC firmware without VF settings per port (`per_pf_total_vf_supported`)
+  shows both parameters but refuses the write. BOOTy then reports
+  `nic-firmware-lockdown` with the words `the NIC firmware has no VF settings
+  per port`. The driver refuses before it writes to that adapter, but the
+  check before the first write cannot see it, so another adapter of the host
+  can already have its new values.
+- The limit of the device (`max_vfs_per_pf`) is checked by the driver before
+  the write; a higher `maxVFs` fails with EINVAL.
+
+A stored value takes effect after a firmware reset with a new PCI scan. BOOTy
+reboots for it, as after mstconfig. It does not use `devlink dev reload
+action fw_activate`: that also resets the link of the provisioning network,
+and some devices answer that they need a reboot.
 
 Caveats under lockdown:
 
-- `ok` then means the active value equals the profile. The stored
-  (next-boot) value is not readable, so a different value waiting for the
-  next reset stays invisible until that reset.
+- For a setting without a devlink parameter `ok` means that the active value
+  equals the profile. The stored (next-boot) value is not readable, so a
+  different value waiting for the next reset stays invisible until that reset.
 - BOOTy treats `EPERM` ("Operation not permitted") from mstconfig as
   lockdown. `EACCES` ("Permission denied") is a plain permission problem,
   for example not running as root, and stays a normal error.
-- If a future mlx5 offers `enable_sriov` as a permanent devlink parameter,
-  the ConnectX writes split: the SR-IOV enable goes through devlink (works
-  under lockdown), the VF limit and the other NV parameters still through
-  mstconfig (blocked). A profile then gets `applied` for one and the
-  lockdown reason for the other.
 
-For such an adapter, either turn Secure Boot off for the provisioning boot,
+For a blocked setting, either turn Secure Boot off for the provisioning boot,
 or set the values out of band before BOOTy runs: the Redfish
 `NetworkAdapters/<id>/NetworkDeviceFunctions` settings or the OEM NIC
 attributes of the BMC (Dell, HPE, Lenovo; names differ per vendor and
@@ -271,6 +300,13 @@ port (`vendorId` `15b3`, a `mlx*_core` driver, or neither in the match),
 the profiles own `NUM_OF_VFS` and `setup-mellanox` (`NUM_VFS`,
 `NUM_VFS_MODE`) does nothing. Otherwise the two would write different
 values on every provision.
+
+Under kernel lockdown `setup-mellanox` cannot use mstconfig. `NUM_VFS` then
+works like a profile with `sriovEnabled: true`, `maxVFs: <NUM_VFS>` and
+`onDrift: apply` for every ConnectX port, with the same findings and the same
+`nic-firmware-lockdown` reason. `NUM_VFS_MODE=raise` still skips ports with a
+higher limit and hosts without such a NIC. A stored value that is not active
+yet is a warning, not an error.
 
 ### Runtime settings
 
@@ -418,7 +454,7 @@ when the rest of the YAML or JSON config is not loaded strictly.
 
 | Layer | What | Where |
 |-------|------|-------|
-| Unit | Report, profile validation (one mutation per rule), drift statuses, firmware backends with fixtures (`mstconfig -e` tables, bnxt_en devlink parameters, ice and i40e private flags), runtime apply order and handoff with a kernel-like fake | `pkg/sriov/*_test.go` |
+| Unit | Report, profile validation (one mutation per rule), drift statuses, firmware backends with fixtures (`mstconfig -e` tables, bnxt_en devlink parameters, a model of the mlx5 parameters per port, ice and i40e private flags), runtime apply order and handoff with a kernel-like fake | `pkg/sriov/*_test.go` |
 | Mutation | Each stored or active value of a compliant port, and each line of the ConnectX fixture, changed one at a time: exactly that setting must leave `ok` | `TestFirmwareDriftMutations`, `TestMstconfigFixtureMutations` |
 | netdevsim (privileged CI job `Linux E2E`) | Discovery, eSwitch and devlink info, VF attributes through rtnetlink, switchdev and the handoff reset, devlink parameter modes, against the runner kernel | `pkg/sriov/netdevsim_e2e_test.go` (`-tags linux_e2e`) |
 | KVM matrix `sriov-igb` | A full provision on q35 with a QEMU igb (82576) NIC with SR-IOV behind a PCIe root port: the inventory (7 VFs), two VFs with trust, spoof check, MAC, VLAN and QoS, and the handoff reset | `test/e2e/kvm/sriov_test.go` |
@@ -491,7 +527,7 @@ taint; it only reports the facts they should be based on.
 
 | Setting | Owner |
 |---------|-------|
-| ConnectX `NUM_OF_VFS`, `SRIOV_EN` | BOOTy: the SR-IOV profiles when they set them, else `setup-mellanox` (`NUM_VFS`). |
+| ConnectX `NUM_OF_VFS`, `SRIOV_EN` (or devlink `total_vfs`, `enable_sriov`) | BOOTy: the SR-IOV profiles when they set them, else `setup-mellanox` (`NUM_VFS`). |
 | Other NV parameters, permanent devlink parameters, Intel firmware LLDP | BOOTy when a profile sets them. |
 | ConnectX `FLEX_PARSER_PROFILE_ENABLE`, `CQE_COMPRESSION`, `NUM_OF_VFS` from the OS | The T-CaaS compute profile (`mellanox_cfg.service`, inputs `FlexParserProfileEnable`, `CqeCompression`, `NumOfVFs`) writes them with `mstconfig` on every OS boot. They take effect only after the next reboot. |
 | Runtime state | SR-IOV network operator or DRA driver. |

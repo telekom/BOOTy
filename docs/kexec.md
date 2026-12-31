@@ -150,7 +150,7 @@ not happen.
   | `kexec_file_load`, Canonical-signed (Ubuntu) kernel | `ENOKEY` | `tryKexec` fails, BOOTy reboots |
   | `kexec_file_load`, unsigned kernel | `ENODATA` | BOOTy reboots |
   | `kexec_load` | `EACCES` | not used by BOOTy |
-  | PCI config write, BAR `mmap` | `EPERM` | `mstconfig` fails, so `setup-mellanox` fails: a run with `NUM_VFS` > 0 fails under Secure Boot, with no kexec and no handoff (configure SR-IOV out of band) |
+  | PCI config write, BAR `mmap` | `EPERM` | `mstconfig` fails. `NUM_VFS` and the SR-IOV profiles need devlink then ([SR-IOV](sriov.md#secure-boot-and-kernel-lockdown)); without it a run with `NUM_VFS` > 0 fails with `nic-firmware-lockdown`, with no kexec and no handoff |
 
   Without Secure Boot, `lockdown=integrity` on the command line gives the
   same denials, and the Debian kernel is also refused, because the Debian CA

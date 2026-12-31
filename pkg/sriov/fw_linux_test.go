@@ -331,7 +331,7 @@ func TestDefaultBackends(t *testing.T) {
 	for _, b := range backends {
 		names = append(names, b.Name())
 	}
-	if strings.Join(names, ",") != "devlink,mstconfig,mlxconfig,ethtool" {
+	if strings.Join(names, ",") != "mstconfig,mlxconfig,devlink,ethtool" {
 		t.Fatalf("backends %v", names)
 	}
 }

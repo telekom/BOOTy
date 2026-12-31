@@ -65,9 +65,10 @@ func (r *Reconciler) Run(ctx context.Context) (*Result, error) {
 	}
 	res.Findings = findings
 	conflicts := adapterConflicts(assignments)
+	blocked := r.lockdownBlocks(ctx, assignments, conflicts)
 	pending := map[string][]string{} // adapter: stored runtime-affecting settings
 	for _, a := range assignments {
-		fw, reboot := r.firmware(ctx, a, conflicts)
+		fw, reboot := r.firmware(ctx, a, conflicts, blocked)
 		res.Findings = append(res.Findings, fw...)
 		res.Reboot = res.Reboot || reboot
 		for i := range fw {
@@ -120,12 +121,37 @@ func appendOnce(list []string, s string) []string {
 	return append(list, s)
 }
 
+// lockdownBlocks reads every port before the first write and names a setting
+// that a profile with onDrift apply needs and that the kernel lockdown
+// blocks. The run then fails anyway, so BOOTy stores nothing at all instead
+// of half of the profiles. It is "" without a lockdown.
+func (r *Reconciler) lockdownBlocks(ctx context.Context, assignments []Assignment, conflicts map[string]string) string {
+	if KernelLockdown() == "" {
+		return ""
+	}
+	for _, a := range assignments {
+		if r.Config.DriftAction(a.Profile) != OnDriftApply {
+			continue
+		}
+		view := readFirmware(ctx, r.Backends, a.PF, &a.Profile.Firmware, r.Config.Tools())
+		findings := checkFirmware(a, view, conflicts, r.Journal)
+		for i := range findings {
+			f := &findings[i]
+			if !f.Compliant() && strings.Contains(view.notes[f.Setting], lockdownCode) {
+				return f.Setting + " of " + a.PF.Interface
+			}
+		}
+	}
+	return ""
+}
+
 // firmware reads, checks and, with onDrift apply, stores the firmware
 // settings of one PF port. Each drifted setting goes to the backend that
 // read it. The settings of an adapter are shared by its ports: after the
 // first port stores them, the next port reads the stored value and the
-// journal marks it as applied, so BOOTy writes once per adapter.
-func (r *Reconciler) firmware(ctx context.Context, a Assignment, conflicts map[string]string) (findings []Finding, reboot bool) {
+// journal marks it as applied, so BOOTy writes once per adapter. blocked is
+// the result of lockdownBlocks; nothing is stored when it is set.
+func (r *Reconciler) firmware(ctx context.Context, a Assignment, conflicts map[string]string, blocked string) (findings []Finding, reboot bool) {
 	want := &a.Profile.Firmware
 	if !hasFirmwareSettings(want) {
 		return nil, false
@@ -148,6 +174,10 @@ func (r *Reconciler) firmware(ctx context.Context, a Assignment, conflicts map[s
 		b, ok := view.owner[f.Setting]
 		if !ok {
 			f.Status, f.Detail = StatusFailed, "cannot apply: "+view.notes[f.Setting]
+			continue
+		}
+		if blocked != "" {
+			f.Status, f.Detail = StatusFailed, fmt.Sprintf("not stored, because %s cannot be: %v", blocked, ErrFirmwareLockdown)
 			continue
 		}
 		if _, seen := byOwner[b]; !seen {

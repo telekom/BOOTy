@@ -6,20 +6,37 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 )
 
-// paramEnableSRIOV is the generic devlink parameter for SR-IOV in the NIC
-// (bnxt_en stores it in the NVM).
-const paramEnableSRIOV = "enable_sriov"
+// Generic devlink parameters for SR-IOV in the NIC. bnxt_en stores
+// enable_sriov in the NVM; mlx5_core has both since Linux 6.18.
+const (
+	paramEnableSRIOV = "enable_sriov"
+	paramTotalVFs    = "total_vfs"
+)
+
+// nvDevlinkParams are the NVIDIA NV parameters that mlx5_core also offers as
+// a permanent devlink parameter. values are the devlink spellings of the NV
+// values 0, 1, ...; labels are the ones of mstconfig.
+var nvDevlinkParams = map[string]struct {
+	param          string
+	values, labels []string
+}{
+	"CQE_COMPRESSION": {"cqe_compress_type", []string{"balanced", "aggressive"}, []string{"BALANCED", "AGGRESSIVE"}},
+}
 
 // DevlinkParams is the firmware backend of the devlink parameters that the
-// NIC stores (configuration mode permanent): the generic enable_sriov of
-// bnxt_en and any driver parameter of firmware.devlinkParams.
+// NIC stores (configuration mode permanent): the generic enable_sriov and
+// total_vfs, the ones of nvDevlinkParams, and any driver parameter of
+// firmware.devlinkParams. It asks the device what it has, so it needs no
+// list of kernel versions.
 type DevlinkParams struct {
 	get func(bus, device, name string) (*netlink.DevlinkParam, error)
 	set func(bus, device, name string, cmode uint8, value any) error
@@ -53,7 +70,11 @@ func (d *DevlinkParams) Read(_ context.Context, pf *PF, want *FirmwareSettings) 
 		}
 	}
 	if want.MaxVFs != nil {
-		unsupported(SettingMaxVFs, "no generic devlink parameter for the VF limit")
+		if v, reason := d.permanent(pf, paramTotalVFs); reason != "" {
+			unsupported(SettingMaxVFs, reason)
+		} else {
+			r.Values.MaxVFs = intPtr(v)
+		}
 	}
 	if want.LinkType != "" {
 		unsupported(SettingLinkType, "no generic devlink parameter for the link type")
@@ -62,7 +83,11 @@ func (d *DevlinkParams) Read(_ context.Context, pf *PF, want *FirmwareSettings) 
 		unsupported(SettingFWLLDPAgent, "a private flag, not a devlink parameter")
 	}
 	for _, s := range want.NVConfig {
-		unsupported(settingNVPrefix+s.Name, "NVIDIA NV config, not a devlink parameter")
+		if v, reason := d.nvPermanent(pf, s); reason != "" {
+			unsupported(settingNVPrefix+s.Name, reason)
+		} else {
+			r.Values.NVConfig = append(r.Values.NVConfig, Setting{s.Name, v})
+		}
 	}
 	for _, s := range want.DevlinkParams {
 		if v, reason := d.permanent(pf, s.Name); reason != "" {
@@ -74,24 +99,59 @@ func (d *DevlinkParams) Read(_ context.Context, pf *PF, want *FirmwareSettings) 
 	return r, nil
 }
 
+// nvPermanent returns the stored value of an NV parameter that has a devlink
+// parameter, in the spelling of the wanted value, or why there is none.
+func (d *DevlinkParams) nvPermanent(pf *PF, want Setting) (value, reason string) {
+	p, ok := nvDevlinkParams[want.Name]
+	if !ok || pf.Driver != driverMlx5 {
+		return "", "NVIDIA NV config without a devlink parameter"
+	}
+	v, reason := d.permanent(pf, p.param)
+	if reason != "" {
+		return "", reason
+	}
+	i := slices.Index(p.values, v)
+	if i < 0 {
+		return "", fmt.Sprintf("devlink parameter %s has the unknown value %q", p.param, v)
+	}
+	return nvSpell(want.Value, fmt.Sprintf("%s(%d)", p.labels[i], i)), ""
+}
+
 // permanent returns the value of a parameter in the permanent mode, or why
 // there is none.
 func (d *DevlinkParams) permanent(pf *PF, name string) (value, reason string) {
 	p, err := d.get(pf.Bus, pf.PCIAddress, name)
 	if err != nil {
-		if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EOPNOTSUPP) {
+		if paramMissing(err) {
 			return "", fmt.Sprintf("driver %s has no devlink parameter %s", pf.Driver, name)
 		}
 		return "", fmt.Sprintf("devlink param %s: %v", name, err)
 	}
-	var cmodes []string
+	if v, ok := permanentValue(p); ok {
+		return v, ""
+	}
+	cmodes := make([]string, 0, len(p.Values))
 	for _, v := range p.Values {
-		if v.CMODE == nl.DEVLINK_PARAM_CMODE_PERMANENT {
-			return paramString(v.Data), ""
-		}
 		cmodes = append(cmodes, cmodeName(v.CMODE))
 	}
 	return "", fmt.Sprintf("devlink parameter %s is not stored in the NIC (modes %v)", name, cmodes)
+}
+
+func permanentValue(p *netlink.DevlinkParam) (string, bool) {
+	for _, v := range p.Values {
+		if v.CMODE == nl.DEVLINK_PARAM_CMODE_PERMANENT {
+			return paramString(v.Data), true
+		}
+	}
+	return "", false
+}
+
+// paramMissing reports the errors of a parameter that the device does not
+// have: EINVAL for a name the driver did not register, EOPNOTSUPP when the
+// NIC firmware refuses the query, ENODEV without a devlink instance.
+func paramMissing(err error) bool {
+	return errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOENT) ||
+		errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENODEV)
 }
 
 func cmodeName(c uint8) string {
@@ -134,25 +194,48 @@ func paramSpell(want, got string) string {
 // Apply implements FirmwareBackend. Permanent parameters take effect after
 // a reboot or a devlink reload.
 func (d *DevlinkParams) Apply(_ context.Context, pf *PF, change *FirmwareSettings) (bool, error) {
-	var params []Setting
-	if change.SRIOVEnabled != nil {
-		params = append(params, Setting{paramEnableSRIOV, strconv.FormatBool(*change.SRIOVEnabled)})
+	changed := false
+	if change.SRIOVEnabled != nil || change.MaxVFs != nil {
+		if err := d.applyVFs(pf, change); err != nil {
+			return false, err
+		}
+		changed = true
 	}
-	params = append(params, change.DevlinkParams...)
+	params := slices.Clone(change.DevlinkParams)
+	for _, s := range change.NVConfig {
+		p := nvDevlinkParams[s.Name]
+		i := slices.IndexFunc(p.labels, func(l string) bool { return strings.EqualFold(l, s.Value) })
+		if n, err := strconv.Atoi(s.Value); err == nil {
+			i = n
+		}
+		if i < 0 || i >= len(p.values) {
+			return false, fmt.Errorf("NV parameter %s: devlink parameter %q takes %v, not %q", s.Name, p.param, p.labels, s.Value)
+		}
+		params = append(params, Setting{p.param, p.values[i]})
+	}
 	for _, s := range params {
-		p, err := d.get(pf.Bus, pf.PCIAddress, s.Name)
-		if err != nil {
-			return false, fmt.Errorf("devlink param %s: %w", s.Name, err)
+		if err := d.store(pf.Bus, pf.PCIAddress, s.Name, s.Value); err != nil {
+			return false, err
 		}
-		value, err := paramValue(p.Type, s.Value)
-		if err != nil {
-			return false, fmt.Errorf("devlink param %s: %w", s.Name, err)
-		}
-		if err := d.set(pf.Bus, pf.PCIAddress, s.Name, nl.DEVLINK_PARAM_CMODE_PERMANENT, value); err != nil {
-			return false, fmt.Errorf("set devlink param %s=%s: %w", s.Name, s.Value, err)
-		}
+		changed = true
 	}
-	return len(params) > 0, nil
+	return changed, nil
+}
+
+// store writes one parameter in the permanent mode.
+func (d *DevlinkParams) store(bus, device, name, value string) error {
+	p, err := d.get(bus, device, name)
+	if err != nil {
+		return fmt.Errorf("devlink param %s: %w", name, err)
+	}
+	v, err := paramValue(p.Type, value)
+	if err != nil {
+		return fmt.Errorf("devlink param %s: %w", name, err)
+	}
+	if err := d.set(bus, device, name, nl.DEVLINK_PARAM_CMODE_PERMANENT, v); err != nil {
+		return fmt.Errorf("set devlink param %s=%s: %w", name, value, err)
+	}
+	return nil
 }
 
 // paramValue converts a value to the Go type that netlink sends for the

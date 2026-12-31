@@ -1,0 +1,275 @@
+//go:build linux
+
+package sriov
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netlink/nl"
+	"golang.org/x/sys/unix"
+)
+
+// mlx5NIC models the permanent SR-IOV parameters of one ConnectX adapter
+// like drivers/net/ethernet/mellanox/mlx5/core/lib/nv_param.c (Linux 6.18):
+// every set switches the adapter to values per PF, enable_sriov also turns
+// the shared SRIOV_EN on, and the set needs the per-PF capability, but the
+// get works without it.
+type mlx5NIC struct {
+	shared       mlx5VFs
+	perPF        bool
+	pf           map[string]*mlx5VFs // by PCI address
+	perPFSupport bool
+	maxVFs       uint32
+	compress     string
+	sets         []string
+	setErr       map[string]error // by "address name"
+}
+
+type mlx5VFs struct {
+	enabled bool
+	total   uint32
+}
+
+// newMlx5NIC is a dual-port adapter with shared values; the values per PF
+// were never set.
+func newMlx5NIC() *mlx5NIC {
+	return &mlx5NIC{shared: mlx5VFs{true, 8}, perPFSupport: true, maxVFs: 127, compress: "balanced",
+		pf: map[string]*mlx5VFs{"0000:3b:00.0": {}, "0000:3b:00.1": {}}, setErr: map[string]error{}}
+}
+
+func (n *mlx5NIC) stored(addr string) mlx5VFs {
+	if !n.perPF {
+		return n.shared
+	}
+	v := *n.pf[addr]
+	v.enabled = v.enabled && n.shared.enabled
+	return v
+}
+
+func (n *mlx5NIC) get(_, addr, name string) (*netlink.DevlinkParam, error) {
+	perm := func(typ uint8, v any) (*netlink.DevlinkParam, error) {
+		return param(name, typ, netlink.DevlinkParamValue{Data: v, CMODE: nl.DEVLINK_PARAM_CMODE_PERMANENT}), nil
+	}
+	if n.pf[addr] == nil {
+		return nil, unix.ENODEV
+	}
+	switch name {
+	case "enable_sriov":
+		return perm(nl.DEVLINK_PARAM_TYPE_BOOL, n.stored(addr).enabled)
+	case "total_vfs":
+		return perm(nl.DEVLINK_PARAM_TYPE_U32, n.stored(addr).total)
+	case "cqe_compress_type":
+		return perm(nl.DEVLINK_PARAM_TYPE_STRING, n.compress)
+	}
+	return nil, unix.EINVAL
+}
+
+func (n *mlx5NIC) set(_, addr, name string, cmode uint8, value any) error {
+	if cmode != nl.DEVLINK_PARAM_CMODE_PERMANENT {
+		return unix.EOPNOTSUPP
+	}
+	if name == "total_vfs" && value.(uint32) > n.maxVFs {
+		return unix.EINVAL
+	}
+	if err := n.setErr[addr+" "+name]; err != nil {
+		return err
+	}
+	if name == "cqe_compress_type" {
+		n.compress = value.(string)
+	} else if !n.perPFSupport {
+		return unix.EOPNOTSUPP
+	} else if n.perPF = true; name == "total_vfs" {
+		n.pf[addr].total = value.(uint32)
+	} else {
+		n.shared.enabled, n.pf[addr].enabled = true, value.(bool)
+	}
+	n.sets = append(n.sets, fmt.Sprintf("%s %s=%v", strings.TrimPrefix(addr, "0000:3b:00."), name, value))
+	return nil
+}
+
+func (n *mlx5NIC) backend() *DevlinkParams { return &DevlinkParams{get: n.get, set: n.set} }
+
+func mlx5Ports() (p0, p1 PF) {
+	p0, p1 = dualPort()
+	p0.Driver, p1.Driver = driverMlx5, driverMlx5
+	p0.VendorID, p1.VendorID = "15b3", "15b3"
+	p0.SRIOVCapable, p1.SRIOVCapable = true, true
+	p0.Devlink, p1.Devlink = &DevlinkInfo{}, &DevlinkInfo{}
+	return p0, p1
+}
+
+// lockKernel makes the tests see a kernel locked down by Secure Boot.
+func lockKernel(t *testing.T) {
+	t.Helper()
+	orig := lockdownFile
+	lockdownFile = lockdownFixture(t, "none [integrity] confidentiality\n")
+	t.Cleanup(func() { lockdownFile = orig })
+}
+
+// TestMlx5KeepsOtherPort: the first devlink write switches the adapter to
+// values per PF. The enable of the port and the settings of the other port
+// must survive that.
+func TestMlx5KeepsOtherPort(t *testing.T) {
+	n := newMlx5NIC()
+	p0, _ := mlx5Ports()
+	reboot, err := n.backend().Apply(context.Background(), &p0, &FirmwareSettings{MaxVFs: ptr(64)})
+	if err != nil || !reboot {
+		t.Fatalf("apply %v reboot %v", err, reboot)
+	}
+	if a, b := n.stored("0000:3b:00.0"), n.stored("0000:3b:00.1"); a != (mlx5VFs{true, 64}) || b != (mlx5VFs{true, 8}) {
+		t.Fatalf("port 0 %+v, port 1 %+v", a, b)
+	}
+	want := []string{"0 total_vfs=64", "0 enable_sriov=true", "1 total_vfs=8", "1 enable_sriov=true"}
+	if !reflect.DeepEqual(n.sets, want) {
+		t.Fatalf("sets %v, want %v", n.sets, want)
+	}
+	// In the per-PF mode the other port needs no write any more.
+	n.sets = nil
+	if _, err := n.backend().Apply(context.Background(), &p0, &FirmwareSettings{SRIOVEnabled: ptr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"0 total_vfs=64", "0 enable_sriov=false"}; !reflect.DeepEqual(n.sets, want) {
+		t.Fatalf("sets %v, want %v", n.sets, want)
+	}
+}
+
+// TestMlx5Refused: a NIC without VF settings per PF and a limit above the
+// device maximum are refused before anything is written, and a failed write
+// still leaves the other port as it was.
+func TestMlx5Refused(t *testing.T) {
+	p0, _ := mlx5Ports()
+	change := &FirmwareSettings{SRIOVEnabled: ptr(true), MaxVFs: ptr(64)}
+
+	n := newMlx5NIC()
+	n.perPFSupport = false
+	if _, err := n.backend().Apply(context.Background(), &p0, change); !errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, ErrFirmwareLockdown) {
+		t.Fatalf("no per-PF support without lockdown: %v", err)
+	}
+	lockKernel(t)
+	if _, err := n.backend().Apply(context.Background(), &p0, change); !errors.Is(err, ErrFirmwareLockdown) || len(n.sets) != 0 {
+		t.Fatalf("no per-PF support: %v sets %v", err, n.sets)
+	}
+
+	n = newMlx5NIC()
+	if _, err := n.backend().Apply(context.Background(), &p0, &FirmwareSettings{MaxVFs: ptr(1000)}); !errors.Is(err, unix.EINVAL) || len(n.sets) != 0 {
+		t.Fatalf("limit above the maximum: %v sets %v", err, n.sets)
+	}
+
+	n = newMlx5NIC()
+	n.setErr["0000:3b:00.0 enable_sriov"] = unix.EIO
+	if _, err := n.backend().Apply(context.Background(), &p0, change); !errors.Is(err, unix.EIO) || n.stored("0000:3b:00.1") != (mlx5VFs{true, 8}) {
+		t.Fatalf("half write: %v port 1 %+v", err, n.stored("0000:3b:00.1"))
+	}
+
+	n = newMlx5NIC()
+	n.setErr["0000:3b:00.1 total_vfs"] = unix.EIO
+	if _, err := n.backend().Apply(context.Background(), &p0, change); err == nil || !strings.Contains(err.Error(), "keep the VF settings of port 0000:3b:00.1") {
+		t.Fatalf("restore error: %v", err)
+	}
+}
+
+// TestMlx5ReconcileUnderLockdown: with Secure Boot on, a profile for the VFs
+// and the CQE compression goes through devlink, and mstconfig never runs.
+func TestMlx5ReconcileUnderLockdown(t *testing.T) {
+	lockKernel(t)
+	n := newMlx5NIC()
+	cmd := &fakeCmd{}
+	p0, p1 := mlx5Ports()
+	p := Profile{Name: "cx6", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{
+		SRIOVEnabled: ptr(true), MaxVFs: ptr(64), NVConfig: []Setting{{"CQE_COMPRESSION", "1"}}}}
+	res, _, err := runReconcile(t, &Config{Profiles: []Profile{p}}, []PF{p0, p1}, n.backend(), NewMstconfig(cmd))
+	if err != nil || !res.Reboot {
+		t.Fatalf("%v reboot %v\n%+v", err, res.Reboot, res.Findings)
+	}
+	if len(cmd.calls) != 0 {
+		t.Fatalf("mstconfig ran under lockdown: %v", cmd.calls)
+	}
+	for _, addr := range []string{p0.PCIAddress, p1.PCIAddress} {
+		if n.stored(addr) != (mlx5VFs{true, 64}) {
+			t.Fatalf("%s stored %+v", addr, n.stored(addr))
+		}
+	}
+	if n.compress != "aggressive" {
+		t.Fatalf("cqe_compress_type %s", n.compress)
+	}
+
+	// After the reboot the values are active: nothing to do.
+	p0.TotalVFs, p1.TotalVFs, n.sets = 64, 64, nil
+	res, _, err = runReconcile(t, &Config{Profiles: []Profile{p}}, []PF{p0, p1}, n.backend(), NewMstconfig(cmd))
+	if err != nil || res.Reboot || len(n.sets) != 0 {
+		t.Fatalf("second boot: %v reboot %v sets %v", err, res.Reboot, n.sets)
+	}
+}
+
+// TestLockdownBlocksBeforeFirstWrite: one setting that only mstconfig can
+// change fails the run before devlink stores the others, also on another
+// adapter.
+func TestLockdownBlocksBeforeFirstWrite(t *testing.T) {
+	lockKernel(t)
+	p0, p1 := mlx5Ports()
+	vfs := Profile{Name: "vfs", Match: Match{Interface: p0.Interface}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{MaxVFs: ptr(64)}}
+	link := Profile{Name: "link", Match: Match{Interface: p1.Interface}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{LinkType: "ib"}}
+	p1.LinkType = "eth"
+	flex := vfs
+	flex.Firmware.NVConfig = []Setting{{"FLEX_PARSER_PROFILE_ENABLE", "4"}}
+	for name, profiles := range map[string][]Profile{"link type of the other port": {vfs, link}, "nvConfig of the same port": {flex}} {
+		n := newMlx5NIC()
+		cmd := &fakeCmd{err: map[string]error{}, out: map[string]string{}}
+		for _, pf := range []PF{p0, p1} {
+			cmd.err[queryCmd("mstconfig", pf.PCIAddress)] = errors.New("exit status 3")
+		}
+		res, _, err := runReconcile(t, &Config{Profiles: profiles}, []PF{p0, p1}, n.backend(), NewMstconfig(cmd))
+		if err == nil || !strings.Contains(err.Error(), lockdownCode) || res.Reboot || len(n.sets) != 0 {
+			t.Fatalf("%s: %v reboot %v sets %v", name, err, res.Reboot, n.sets)
+		}
+	}
+	// With onDrift warn the profile only reports, so it blocks nothing.
+	link.OnDrift = OnDriftWarn
+	n := newMlx5NIC()
+	cmd := &fakeCmd{err: map[string]error{queryCmd("mstconfig", p1.PCIAddress): errors.New("exit status 3")}}
+	if res, _, err := runReconcile(t, &Config{Profiles: []Profile{vfs, link}}, []PF{p0, p1}, n.backend(), NewMstconfig(cmd)); err != nil || !res.Reboot {
+		t.Fatalf("warn: %v", err)
+	}
+}
+
+// TestMlx5CQECompression: the mstconfig spellings map to the devlink values.
+func TestMlx5CQECompression(t *testing.T) {
+	p0, _ := mlx5Ports()
+	for value, want := range map[string]string{"0": "balanced", "1": "aggressive", "Aggressive": "aggressive", "BALANCED": "balanced"} {
+		n := newMlx5NIC()
+		n.compress = "other"
+		s := []Setting{{"CQE_COMPRESSION", value}}
+		if r, err := n.backend().Read(context.Background(), &p0, &FirmwareSettings{NVConfig: s}); err != nil || len(r.Unsupported) != 1 {
+			t.Fatalf("unknown devlink value: %+v %v", r, err)
+		}
+		if _, err := n.backend().Apply(context.Background(), &p0, &FirmwareSettings{NVConfig: s}); err != nil || n.compress != want {
+			t.Fatalf("%s: %s %v", value, n.compress, err)
+		}
+		r, err := n.backend().Read(context.Background(), &p0, &FirmwareSettings{NVConfig: s})
+		if err != nil || len(r.Values.NVConfig) != 1 || r.Values.NVConfig[0].Value != value {
+			t.Fatalf("%s: read back %+v %v", value, r, err)
+		}
+	}
+	for _, bad := range []string{"2", "-1", "fast", ""} {
+		n := newMlx5NIC()
+		if _, err := n.backend().Apply(context.Background(), &p0, &FirmwareSettings{NVConfig: []Setting{{"CQE_COMPRESSION", bad}}}); err == nil || len(n.sets) != 0 {
+			t.Fatalf("value %q: %v", bad, err)
+		}
+	}
+}
+
+// TestDefaultBackendsUnderLockdown: devlink goes first only when mstconfig
+// cannot work.
+func TestDefaultBackendsUnderLockdown(t *testing.T) {
+	lockKernel(t)
+	if b := DefaultBackends(slog.Default()); b[0].Name() != "devlink" || b[1].Name() != "mstconfig" {
+		t.Fatalf("backends %s, %s", b[0].Name(), b[1].Name())
+	}
+}

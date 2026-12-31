@@ -3,6 +3,7 @@ package sriov
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -275,6 +276,33 @@ func TestMstconfigDualPortWritesOnce(t *testing.T) {
 	}
 	if sets != 1 {
 		t.Fatalf("NV sets = %d, want 1: %q", sets, cmd.calls)
+	}
+}
+
+// TestMstconfigPerPortVFs: after a devlink write the adapter counts the VFs
+// per port. mstconfig then reads the limit of the port, and a change goes
+// back to the shared NUM_OF_VFS.
+func TestMstconfigPerPortVFs(t *testing.T) {
+	const table = "Configurations: Default Current Next Boot\n" +
+		"SRIOV_EN False(0) True(1) True(1)\nNUM_OF_VFS 0 8 8\nPF_NUM_OF_VF_VALID False(0) %s\nPF_NUM_OF_VF 0 %s\n"
+	pf := mlxPF("0000:3b:00.0", "p0")
+	for _, tc := range []struct {
+		valid, port, next, current, set string
+	}{
+		{"False(0) False(0)", "0 0", "8", "8", "NUM_OF_VFS=16"},
+		{"False(0) True(1)", "0 64", "64", "8", "NUM_OF_VFS=16 PF_NUM_OF_VF_VALID=False"},
+		{"True(1) True(1)", "32 64", "64", "32", "NUM_OF_VFS=16 PF_NUM_OF_VF_VALID=False"},
+	} {
+		cmd := &fakeCmd{out: map[string]string{queryCmd("mstconfig", pf.PCIAddress): fmt.Sprintf(table, tc.valid, tc.port)}}
+		m := NewMstconfig(cmd)
+		r, err := m.Read(context.Background(), pf, &FirmwareSettings{MaxVFs: ptr(16)})
+		if err != nil || intString(r.Values.MaxVFs) != tc.next || intString(r.Active.MaxVFs) != tc.current {
+			t.Fatalf("%+v: next %s current %s %v", tc, intString(r.Values.MaxVFs), intString(r.Active.MaxVFs), err)
+		}
+		if _, err := m.Apply(context.Background(), pf, &FirmwareSettings{MaxVFs: ptr(16)}); err != nil ||
+			cmd.calls[len(cmd.calls)-1] != "mstconfig -y -d 0000:3b:00.0 set "+tc.set {
+			t.Fatalf("%+v: %v %q", tc, err, cmd.calls)
+		}
 	}
 }
 

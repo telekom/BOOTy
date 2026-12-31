@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -247,5 +248,64 @@ func TestKernelRuntimeUsesTheNetworkConfig(t *testing.T) {
 	names, all, known := kernelRuntime().Uplinks()
 	if !known || all || len(names) != 1 || names[0] != "eth0" {
 		t.Fatalf("uplinks %v all=%v known=%v", names, all, known)
+	}
+}
+
+// TestSetupMellanoxUnderLockdown: with Secure Boot on, NUM_VFS becomes a
+// profile that applies through the SR-IOV backends, and mstconfig is not run
+// by the step itself.
+func TestSetupMellanoxUnderLockdown(t *testing.T) {
+	ports := []sriov.PF{
+		{Interface: "cx6dx", DeviceID: "101d", LinkType: "eth", TotalVFs: 8},
+		{Interface: "cx6dx-high", DeviceID: "101d", LinkType: "eth", TotalVFs: 64},
+		{Interface: "cx4lx", DeviceID: "1015", LinkType: "eth"},
+		{Interface: "cx6-ib", DeviceID: "101b", LinkType: "ib"},
+	}
+	finding := func(status string) *sriov.Result {
+		return &sriov.Result{Findings: []sriov.Finding{{Status: sriov.StatusOK}, {Status: status}}}
+	}
+	for _, tc := range []struct {
+		name      string
+		mode      string
+		numVFs    int
+		res       *sriov.Result
+		err       error
+		wantVFs   int // 0: the runner must not run
+		wantPorts int
+		wantErr   bool
+	}{
+		{"set without NUM_VFS", config.NumVFsModeSet, 0, nil, nil, 0, 0, false},
+		{"set", config.NumVFsModeSet, 16, &sriov.Result{Reboot: true}, nil, 16, 4, false},
+		{"raise", config.NumVFsModeRaise, 0, &sriov.Result{Reboot: true}, nil, 32, 1, false},
+		{"blocked", config.NumVFsModeSet, 16, finding(sriov.StatusFailed), sriov.ErrFirmwareLockdown, 16, 4, true},
+		{"pending reset", config.NumVFsModeSet, 16, finding(sriov.StatusPendingReset), errors.New("not compliant"), 16, 4, false},
+		{"no result", config.NumVFsModeSet, 16, nil, errors.New("discover"), 16, 4, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lockdown, discover, runner := kernelLockdown, discoverSRIOV, numVFsRunner
+			t.Cleanup(func() { kernelLockdown, discoverSRIOV, numVFsRunner = lockdown, discover, runner })
+			kernelLockdown = func() string { return "integrity" }
+			discoverSRIOV = func() ([]sriov.PF, error) { return slices.Clone(ports), nil }
+			gotVFs, gotPorts := 0, 0
+			numVFsRunner = func(cfg *sriov.Config, _ *slog.Logger, discover func() ([]sriov.PF, error)) sriovRunner {
+				p := cfg.Profiles[0]
+				pfs, _ := discover()
+				gotVFs, gotPorts = *p.Firmware.MaxVFs, len(pfs)
+				if !*p.Firmware.SRIOVEnabled || cfg.OnDrift != sriov.OnDriftApply || p.Optional != (tc.mode == config.NumVFsModeRaise) {
+					t.Errorf("profile %+v onDrift %s", p, cfg.OnDrift)
+				}
+				return &fakeSRIOVRunner{res: tc.res, err: tc.err}
+			}
+			cfg := &config.MachineConfig{}
+			cfg.Provision.Disk.NumVFs, cfg.Provision.Firmware.NumVFsMode = tc.numVFs, tc.mode
+			o, cmd := newTestOrchestratorWithCommander(t, cfg, &mockProvider{})
+			err := o.setupMellanox(context.Background())
+			if (err != nil) != tc.wantErr || gotVFs != tc.wantVFs || gotPorts != tc.wantPorts || len(mstCalls(cmd.calls)) != 0 {
+				t.Fatalf("err %v VFs %d ports %d mstconfig %v", err, gotVFs, gotPorts, mstCalls(cmd.calls))
+			}
+			if want := err == nil && tc.res != nil && tc.res.Reboot; o.FirmwareChanged() != want {
+				t.Fatalf("FirmwareChanged %v, want %v", o.FirmwareChanged(), want)
+			}
+		})
 	}
 }

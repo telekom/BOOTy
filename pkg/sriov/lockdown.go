@@ -11,15 +11,22 @@ import (
 // DefaultLockdownPath is the kernel lockdown state in securityfs.
 const DefaultLockdownPath = "/sys/kernel/security/lockdown"
 
+// lockdownCode starts every finding of a setting that the lockdown blocks.
+const lockdownCode = "nic-firmware-lockdown"
+
 // ErrFirmwareLockdown is the coded reason when a NIC firmware change can
 // only be made with mstconfig or mlxconfig while the kernel is locked
 // down. Secure Boot puts the kernel in lockdown, which forbids the PCI
 // config writes and BAR mappings these tools need; devlink and sysfs keep
 // working.
-var ErrFirmwareLockdown = errors.New("nic-firmware-lockdown: NIC firmware change needs Secure Boot off or an out-of-band path " +
+var ErrFirmwareLockdown = errors.New(lockdownCode + ": NIC firmware change needs Secure Boot off or an out-of-band path " +
 	"(Redfish NetworkAdapter settings); the kernel lockdown blocks mstconfig")
 
 var lockdownMode = regexp.MustCompile(`\[(\w+)\]`)
+
+// KernelLockdown returns the lockdown mode of the running kernel, "" without
+// a lockdown.
+func KernelLockdown() string { return kernelLockdown(lockdownFile) }
 
 // kernelLockdown returns the active lockdown mode ("integrity" or
 // "confidentiality"), or "" when the kernel is not locked down or the

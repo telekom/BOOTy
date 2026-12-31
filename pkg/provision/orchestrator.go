@@ -895,6 +895,9 @@ func (o *Orchestrator) setupMellanox(ctx context.Context) error {
 	if o.cfg.Provision.Firmware.NumVFsMode == config.NumVFsModeRaise {
 		setup = o.config.setupMellanoxLegacy
 	}
+	if kernelLockdown() != "" {
+		setup = func(ctx context.Context, _ int) (bool, error) { return o.setupMellanoxLockdown(ctx) }
+	}
 	changed, err := setup(ctx, o.cfg.Provision.Disk.NumVFs)
 	if err != nil {
 		return err
