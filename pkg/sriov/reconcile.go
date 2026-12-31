@@ -213,7 +213,7 @@ func (r *Reconciler) store(ctx context.Context, b FirmwareBackend, a Assignment,
 	after, err := b.Read(ctx, a.PF, want)
 	detail := "active now"
 	if needReboot {
-		detail = "takes effect after the reboot"
+		detail = "stored through " + b.Name() + ", takes effect after the reboot"
 	}
 	for _, name := range drifted {
 		wantValue := getSetting(want, name)

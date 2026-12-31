@@ -9,4 +9,4 @@ section: Behaviour changes in all modes
   and fails with `nic-firmware-lockdown`; before, it could store the other
   settings first. The default ramdisk has Linux 6.12, so nothing changes there
   except that check. See `docs/sriov.md`, section "Secure Boot and kernel
-  lockdown".
+  lockdown" (#1032).
