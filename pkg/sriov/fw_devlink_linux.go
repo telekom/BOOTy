@@ -90,6 +90,11 @@ func (d *DevlinkParams) Read(_ context.Context, pf *PF, want *FirmwareSettings) 
 		}
 	}
 	for _, s := range want.DevlinkParams {
+		if pf.Driver == driverMlx5 && (s.Name == paramEnableSRIOV || s.Name == paramTotalVFs) {
+			// A plain write would change the other ports too, see applyVFs.
+			unsupported(settingParamPrefix+s.Name, "use sriovEnabled and maxVFs for "+s.Name+" of mlx5")
+			continue
+		}
 		if v, reason := d.permanent(pf, s.Name); reason != "" {
 			unsupported(settingParamPrefix+s.Name, reason)
 		} else {
@@ -194,13 +199,6 @@ func paramSpell(want, got string) string {
 // Apply implements FirmwareBackend. Permanent parameters take effect after
 // a reboot or a devlink reload.
 func (d *DevlinkParams) Apply(_ context.Context, pf *PF, change *FirmwareSettings) (bool, error) {
-	changed := false
-	if change.SRIOVEnabled != nil || change.MaxVFs != nil {
-		if err := d.applyVFs(pf, change); err != nil {
-			return false, err
-		}
-		changed = true
-	}
 	params := slices.Clone(change.DevlinkParams)
 	for _, s := range change.NVConfig {
 		p := nvDevlinkParams[s.Name]
@@ -212,6 +210,13 @@ func (d *DevlinkParams) Apply(_ context.Context, pf *PF, change *FirmwareSetting
 			return false, fmt.Errorf("NV parameter %s: devlink parameter %q takes %v, not %q", s.Name, p.param, p.labels, s.Value)
 		}
 		params = append(params, Setting{p.param, p.values[i]})
+	}
+	changed := false
+	if change.SRIOVEnabled != nil || change.MaxVFs != nil {
+		if err := d.applyVFs(pf, change); err != nil {
+			return false, err
+		}
+		changed = true
 	}
 	for _, s := range params {
 		if err := d.store(pf.Bus, pf.PCIAddress, s.Name, s.Value); err != nil {

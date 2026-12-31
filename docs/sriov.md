@@ -246,8 +246,9 @@ Under lockdown BOOTy uses devlink first, and mstconfig only for settings that
 devlink does not have. For those the findings carry the coded reason
 `nic-firmware-lockdown: NIC firmware change needs Secure Boot off or an
 out-of-band path` instead of a raw `EPERM`. Before the first write BOOTy reads
-every port: when a profile with `onDrift: apply` needs a blocked setting, it
-stores nothing on any port and the run fails with that reason. The kernel
+every port: when a profile with `onDrift: apply` needs a setting that cannot be
+stored, it stores nothing on any port and the run fails with the reason.
+`setup-mellanox` (`NUM_VFS`) is an earlier step with its own check. The kernel
 still shows the active values (`sriovTotalVFs`, `linkType`), so a blocked
 setting that already has the wanted active value stays `ok`.
 
@@ -256,10 +257,17 @@ mlx5 stores the VF settings per port through devlink, unlike mstconfig:
 - The first devlink write switches the adapter from the shared `SRIOV_EN` and
   `NUM_OF_VFS` to values per port (NV parameter `PF_NUM_OF_VF_VALID`). BOOTy
   writes the enable and the limit of the port together, and gives the other
-  ports in the PCI slot the values back that they had.
+  ports in the PCI slot the values back that they had. If that fails, the run
+  fails and the error names the earlier values. Set them again by hand: a later
+  run does not know them. BOOTy also logs them before the first write.
+- A port of the adapter without the mlx5 driver, or in another PCI slot (Socket
+  Direct, multi-host), does not get its values back. Set them with a profile.
+- `devlinkParams` does not take `enable_sriov` and `total_vfs` for mlx5, because
+  a plain write would change the other ports. Use `sriovEnabled` and `maxVFs`.
 - After that the firmware ignores `NUM_OF_VFS`. The mstconfig backend reads
   `PF_NUM_OF_VF` then, so a profile gives the same findings with and without
-  Secure Boot. When it changes the limit, it goes back to the shared value.
+  Secure Boot. When it changes the limit or turns a port on, it goes back to the
+  shared value for all ports of the adapter.
   Tools that only write `NUM_OF_VFS` (`NUM_VFS` without lockdown, or a service
   of the installed OS) have no effect while `PF_NUM_OF_VF_VALID` is set. Clear
   it with `mstconfig -d <pci> set PF_NUM_OF_VF_VALID=False`.
@@ -301,12 +309,13 @@ the profiles own `NUM_OF_VFS` and `setup-mellanox` (`NUM_VFS`,
 `NUM_VFS_MODE`) does nothing. Otherwise the two would write different
 values on every provision.
 
-Under kernel lockdown `setup-mellanox` cannot use mstconfig. `NUM_VFS` then
-works like a profile with `sriovEnabled: true`, `maxVFs: <NUM_VFS>` and
+Under kernel lockdown `setup-mellanox` cannot use mstconfig. With
+`NUM_VFS_MODE=set`, `NUM_VFS` then works like a profile with `sriovEnabled: true`, `maxVFs: <NUM_VFS>` and
 `onDrift: apply` for every ConnectX port, with the same findings and the same
-`nic-firmware-lockdown` reason. `NUM_VFS_MODE=raise` still skips ports with a
-higher limit and hosts without such a NIC. A stored value that is not active
-yet is a warning, not an error.
+`nic-firmware-lockdown` reason. A stored value that is not active yet is a
+warning, and the handoff reboots. `NUM_VFS_MODE=raise` stores the limit through
+the same backends, but only on ports with a lower stored limit, and it does not
+turn SR-IOV on. It skips hosts without such a NIC.
 
 ### Runtime settings
 

@@ -170,7 +170,7 @@ func TestMlx5Refused(t *testing.T) {
 
 	n = newMlx5NIC()
 	n.setErr["0000:3b:00.1 total_vfs"] = unix.EIO
-	if _, err := n.backend().Apply(context.Background(), &p0, change); err == nil || !strings.Contains(err.Error(), "keep the VF settings of port 0000:3b:00.1") {
+	if _, err := n.backend().Apply(context.Background(), &p0, change); err == nil || !strings.Contains(err.Error(), "keep the VF settings {enabled:true total:8} of port 0000:3b:00.1") {
 		t.Fatalf("restore error: %v", err)
 	}
 }
@@ -271,5 +271,72 @@ func TestDefaultBackendsUnderLockdown(t *testing.T) {
 	lockKernel(t)
 	if b := DefaultBackends(slog.Default()); b[0].Name() != "devlink" || b[1].Name() != "mstconfig" {
 		t.Fatalf("backends %s, %s", b[0].Name(), b[1].Name())
+	}
+}
+
+// TestMlx5PlainParams: enable_sriov and total_vfs as plain devlinkParams
+// would change the other port, and a bad CQE_COMPRESSION must not leave
+// stored VFs behind.
+func TestMlx5PlainParams(t *testing.T) {
+	n := newMlx5NIC()
+	p0, _ := mlx5Ports()
+	r, err := n.backend().Read(context.Background(), &p0, &FirmwareSettings{DevlinkParams: []Setting{{"enable_sriov", "true"}, {"total_vfs", "8"}}})
+	if err != nil || len(r.Unsupported) != 2 || !strings.Contains(r.Unsupported[0].Reason, "use sriovEnabled and maxVFs") {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if _, err := n.backend().Apply(context.Background(), &p0, &FirmwareSettings{MaxVFs: ptr(64),
+		NVConfig: []Setting{{"CQE_COMPRESSION", "2"}}}); err == nil || len(n.sets) != 0 {
+		t.Fatalf("%v sets %v", err, n.sets)
+	}
+}
+
+// TestRaiseMaxVFs: only a higher limit is stored, compared with the stored
+// value, and SR-IOV stays off where it is off.
+func TestRaiseMaxVFs(t *testing.T) {
+	lockKernel(t)
+	raise := func(n *mlx5NIC, limit int) (bool, error) {
+		p0, p1 := mlx5Ports()
+		p0.TotalVFs, p1.TotalVFs = 8, 8
+		return RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{n.backend(), NewMstconfig(&fakeCmd{})}, []PF{p0, p1}, limit)
+	}
+	n := newMlx5NIC()
+	n.shared = mlx5VFs{true, 64} // stored, but not active
+	if changed, err := raise(n, 32); err != nil || changed || len(n.sets) != 0 {
+		t.Fatalf("stored 64: %v %v sets %v", changed, err, n.sets)
+	}
+	n = newMlx5NIC()
+	n.shared = mlx5VFs{false, 8}
+	changed, err := raise(n, 32)
+	if err != nil || !changed {
+		t.Fatalf("raise: %v %v", changed, err)
+	}
+	for addr := range n.pf {
+		if n.stored(addr) != (mlx5VFs{false, 32}) {
+			t.Fatalf("%s %+v", addr, n.stored(addr))
+		}
+	}
+	// Nothing readable: the active limit decides.
+	p0, _ := mlx5Ports()
+	p0.TotalVFs, p0.Devlink = 32, nil
+	cmd := &fakeCmd{err: map[string]error{queryCmd("mstconfig", p0.PCIAddress): errors.New("exit status 3")}}
+	for limit, want := range map[int]error{32: nil, 33: ErrFirmwareLockdown} {
+		_, err := RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{NewMstconfig(cmd)}, []PF{p0}, limit)
+		if (err != nil) != (want != nil) || (want != nil && !strings.Contains(err.Error(), lockdownCode)) {
+			t.Fatalf("limit %d: %v", limit, err)
+		}
+	}
+}
+
+// TestLockdownBlocksWithoutMstconfig: NIC_TOOLS=kernel leaves mstconfig out;
+// the link type then still stops the run before the first write.
+func TestLockdownBlocksWithoutMstconfig(t *testing.T) {
+	lockKernel(t)
+	n := newMlx5NIC()
+	p0, _ := mlx5Ports()
+	p0.LinkType = "eth"
+	p := Profile{Name: "p", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{MaxVFs: ptr(64), LinkType: "ib"}}
+	_, _, err := runReconcile(t, &Config{NICTools: ToolsKernel, Profiles: []Profile{p}}, []PF{p0}, n.backend(), NewMstconfig(&fakeCmd{}))
+	if err == nil || len(n.sets) != 0 {
+		t.Fatalf("%v sets %v", err, n.sets)
 	}
 }

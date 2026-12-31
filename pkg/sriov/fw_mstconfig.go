@@ -1,6 +1,7 @@
 package sriov
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
@@ -21,9 +22,10 @@ type Mstconfig struct {
 	// lockdownPath is the kernel lockdown file; under Secure Boot the
 	// kernel forbids the PCI config writes of mstconfig.
 	lockdownPath string
-	// perPort are the PCI functions whose adapter had VF limits per port at
-	// the last Read; Apply goes back to the limit of the whole adapter.
-	perPort map[string]bool
+	// perPort are the PCI functions whose adapter had VF settings per port at
+	// the last Read, with the stored limit of the port; Apply goes back to the
+	// settings of the whole adapter.
+	perPort map[string]string
 }
 
 // lockdownFile is the lockdown file of new backends; tests point it at a
@@ -170,17 +172,7 @@ func (m *Mstconfig) Read(ctx context.Context, pf *PF, want *FirmwareSettings) (*
 		}
 		return p
 	}
-	if want.SRIOVEnabled != nil {
-		if p := nv(SettingSRIOVEnabled, "SRIOV_EN"); p != nil {
-			r.Values.SRIOVEnabled, r.Active.SRIOVEnabled = boolPtr(nvBool(p.next)), boolPtr(nvBool(p.current))
-		}
-	}
-	if want.MaxVFs != nil {
-		if p := nv(SettingMaxVFs, "NUM_OF_VFS"); p != nil {
-			next, current := m.perPortVFs(pf, params, *p)
-			r.Values.MaxVFs, r.Active.MaxVFs = intPtr(next), intPtr(current)
-		}
-	}
+	m.readVFs(pf, params, want, r, nv)
 	if want.LinkType != "" {
 		if p := nv(SettingLinkType, fmt.Sprintf("LINK_TYPE_P%d", portNumber(pf))); p != nil {
 			r.Values.LinkType, r.Active.LinkType = nvLinkType(p.next), nvLinkType(p.current)
@@ -203,25 +195,46 @@ func (m *Mstconfig) Read(ctx context.Context, pf *PF, want *FirmwareSettings) (*
 	return r, nil
 }
 
-// perPortVFs returns the VF limit that counts for the port. With
-// PF_NUM_OF_VF_VALID, which mlx5 sets when devlink writes the limit, that is
-// PF_NUM_OF_VF of the port, and the firmware ignores NUM_OF_VFS.
-func (m *Mstconfig) perPortVFs(pf *PF, params []nvParam, shared nvParam) (next, current string) {
-	next, current = shared.next, shared.current
+// readVFs reads the SR-IOV enable and the VF limit; nv finds a parameter or
+// records it as unsupported.
+func (m *Mstconfig) readVFs(pf *PF, params []nvParam, want *FirmwareSettings, r *FirmwareRead, nv func(setting, name string) *nvParam) {
+	portNext, portCurrent := m.perPortVFs(pf, params)
+	if want.SRIOVEnabled != nil {
+		if p := nv(SettingSRIOVEnabled, "SRIOV_EN"); p != nil {
+			next := nvBool(p.next)
+			if portNext != "" && portCurrent != "" && pf.TotalVFs == 0 {
+				// devlink turned only this port off. mstconfig does not
+				// show that switch, but the kernel shows the effect.
+				next = "false"
+			}
+			r.Values.SRIOVEnabled, r.Active.SRIOVEnabled = boolPtr(next), boolPtr(nvBool(p.current))
+		}
+	}
+	if want.MaxVFs != nil {
+		if p := nv(SettingMaxVFs, "NUM_OF_VFS"); p != nil {
+			next, current := cmp.Or(portNext, p.next), cmp.Or(portCurrent, p.current)
+			r.Values.MaxVFs, r.Active.MaxVFs = intPtr(next), intPtr(current)
+		}
+	}
+}
+
+// perPortVFs returns the VF limits of the port that count instead of
+// NUM_OF_VFS, "" when NUM_OF_VFS counts. With PF_NUM_OF_VF_VALID, which mlx5
+// sets when devlink writes the VF settings, that is PF_NUM_OF_VF.
+func (m *Mstconfig) perPortVFs(pf *PF, params []nvParam) (next, current string) {
 	valid, port := findNV(params, "PF_NUM_OF_VF_VALID"), findNV(params, "PF_NUM_OF_VF")
-	if valid == nil || port == nil {
-		return next, current
+	if valid != nil && port != nil {
+		if nvBool(valid.next) == "true" {
+			next = port.next
+		}
+		if nvBool(valid.current) == "true" {
+			current = port.current
+		}
 	}
 	if m.perPort == nil {
-		m.perPort = map[string]bool{}
+		m.perPort = map[string]string{}
 	}
-	m.perPort[pf.PCIAddress] = nvBool(valid.next) == "true"
-	if m.perPort[pf.PCIAddress] {
-		next = port.next
-	}
-	if nvBool(valid.current) == "true" {
-		current = port.current
-	}
+	m.perPort[pf.PCIAddress] = next
 	return next, current
 }
 
@@ -257,11 +270,13 @@ func (m *Mstconfig) Apply(ctx context.Context, pf *PF, change *FirmwareSettings)
 	if change.SRIOVEnabled != nil {
 		args = append(args, "SRIOV_EN="+map[bool]string{true: "True", false: "False"}[*change.SRIOVEnabled])
 	}
-	if change.MaxVFs != nil {
-		args = append(args, fmt.Sprintf("NUM_OF_VFS=%d", *change.MaxVFs))
-		if m.perPort[pf.PCIAddress] {
-			args = append(args, "PF_NUM_OF_VF_VALID=False")
-		}
+	limit := intString(change.MaxVFs)
+	if port := m.perPort[pf.PCIAddress]; port != "" && (limit != "" || change.SRIOVEnabled != nil && *change.SRIOVEnabled) {
+		args = append(args, "PF_NUM_OF_VF_VALID=False")
+		limit = cmp.Or(limit, port)
+	}
+	if limit != "" {
+		args = append(args, "NUM_OF_VFS="+limit)
 	}
 	if change.LinkType != "" {
 		args = append(args, fmt.Sprintf("LINK_TYPE_P%d=%s", portNumber(pf), strings.ToUpper(change.LinkType)))

@@ -5,6 +5,7 @@ package sriov
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -43,6 +44,8 @@ func (d *DevlinkParams) applyVFs(pf *PF, change *FirmwareSettings) error {
 	if err != nil {
 		return err
 	}
+	// For the operator, if the host loses power between the writes.
+	slog.Info("VF settings of the other ports before the change", "interface", pf.Interface, "detail", fmt.Sprintf("%+v", siblings))
 	errs := []error{d.storeVFs(pf.PCIAddress, pf, target)}
 	// Also after an error: the first write can have switched the adapter.
 	for addr, before := range siblings {
@@ -136,10 +139,10 @@ func (d *DevlinkParams) restoreVFs(addr string, pf *PF, before vfState) error {
 		now, _, err = d.vfState(pf.Bus, addr)
 	}
 	if err == nil && now != before {
-		err = fmt.Errorf("stored %+v, want %+v", now, before)
+		err = fmt.Errorf("stored %+v", now)
 	}
 	if err != nil {
-		return fmt.Errorf("keep the VF settings of port %s of the adapter: %w", addr, err)
+		return fmt.Errorf("keep the VF settings %+v of port %s of the adapter: %w", before, addr, err)
 	}
 	return nil
 }

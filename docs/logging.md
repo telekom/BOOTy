@@ -1069,7 +1069,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `progress resumed, petting the watchdog again`: `step`
 - `watchdog keepalive failed`: `error`
 
-### INFO (502 messages)
+### INFO (504 messages)
 
 #### INFO `.`
 
@@ -1650,6 +1650,8 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `SR-IOV compliance`: `compliant`, `failed`, `findings`, `reboot`
 - `SR-IOV setting`: `detail`, `got`, `interface`, `level`, `profile`, `setting`, `status`, `want`
+- `VF limit of the ConnectX port`: `current`, `interface`, `target`
+- `VF settings of the other ports before the change`: `detail`, `interface`
 - `sock_diag unavailable, the SR-IOV in-use check uses the network config and the routes`: `error`, `interface`
 
 #### INFO `pkg/telemetry`

@@ -290,8 +290,8 @@ func TestMstconfigPerPortVFs(t *testing.T) {
 		valid, port, next, current, set string
 	}{
 		{"False(0) False(0)", "0 0", "8", "8", "NUM_OF_VFS=16"},
-		{"False(0) True(1)", "0 64", "64", "8", "NUM_OF_VFS=16 PF_NUM_OF_VF_VALID=False"},
-		{"True(1) True(1)", "32 64", "64", "32", "NUM_OF_VFS=16 PF_NUM_OF_VF_VALID=False"},
+		{"False(0) True(1)", "0 64", "64", "8", "PF_NUM_OF_VF_VALID=False NUM_OF_VFS=16"},
+		{"True(1) True(1)", "32 64", "64", "32", "PF_NUM_OF_VF_VALID=False NUM_OF_VFS=16"},
 	} {
 		cmd := &fakeCmd{out: map[string]string{queryCmd("mstconfig", pf.PCIAddress): fmt.Sprintf(table, tc.valid, tc.port)}}
 		m := NewMstconfig(cmd)
@@ -303,6 +303,25 @@ func TestMstconfigPerPortVFs(t *testing.T) {
 			cmd.calls[len(cmd.calls)-1] != "mstconfig -y -d 0000:3b:00.0 set "+tc.set {
 			t.Fatalf("%+v: %v %q", tc, err, cmd.calls)
 		}
+	}
+
+	// devlink turned the port off, which only the kernel shows: SR-IOV on
+	// goes back to the shared values and keeps the limit of the port.
+	cmd := &fakeCmd{out: map[string]string{queryCmd("mstconfig", pf.PCIAddress): fmt.Sprintf(table, "True(1) True(1)", "64 64")}}
+	m := NewMstconfig(cmd)
+	want := &FirmwareSettings{SRIOVEnabled: ptr(true)}
+	r, err := m.Read(context.Background(), pf, want)
+	if err != nil || *r.Values.SRIOVEnabled {
+		t.Fatalf("port off: %+v %v", r, err)
+	}
+	if _, err := m.Apply(context.Background(), pf, want); err != nil ||
+		cmd.calls[len(cmd.calls)-1] != "mstconfig -y -d 0000:3b:00.0 set SRIOV_EN=True PF_NUM_OF_VF_VALID=False NUM_OF_VFS=64" {
+		t.Fatalf("port on: %v %q", err, cmd.calls)
+	}
+	on := *pf
+	on.TotalVFs = 64
+	if r, err := m.Read(context.Background(), &on, want); err != nil || !*r.Values.SRIOVEnabled {
+		t.Fatalf("port is on: %+v %v", r, err)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -122,8 +123,8 @@ func appendOnce(list []string, s string) []string {
 }
 
 // lockdownBlocks reads every port before the first write and names a setting
-// that a profile with onDrift apply needs and that the kernel lockdown
-// blocks. The run then fails anyway, so BOOTy stores nothing at all instead
+// that a profile with onDrift apply needs and that no backend can store, with
+// the reason. The run then fails anyway, so BOOTy stores nothing at all instead
 // of half of the profiles. It is "" without a lockdown.
 func (r *Reconciler) lockdownBlocks(ctx context.Context, assignments []Assignment, conflicts map[string]string) string {
 	if KernelLockdown() == "" {
@@ -137,8 +138,9 @@ func (r *Reconciler) lockdownBlocks(ctx context.Context, assignments []Assignmen
 		findings := checkFirmware(a, view, conflicts, r.Journal)
 		for i := range findings {
 			f := &findings[i]
-			if !f.Compliant() && strings.Contains(view.notes[f.Setting], lockdownCode) {
-				return f.Setting + " of " + a.PF.Interface
+			note := view.notes[f.Setting]
+			if !f.Compliant() && (strings.Contains(note, lockdownCode) || f.Status == StatusDrift && view.owner[f.Setting] == nil) {
+				return fmt.Sprintf("%s of %s cannot be: %s", f.Setting, a.PF.Interface, note)
 			}
 		}
 	}
@@ -177,7 +179,7 @@ func (r *Reconciler) firmware(ctx context.Context, a Assignment, conflicts map[s
 			continue
 		}
 		if blocked != "" {
-			f.Status, f.Detail = StatusFailed, fmt.Sprintf("not stored, because %s cannot be: %v", blocked, ErrFirmwareLockdown)
+			f.Status, f.Detail = StatusFailed, "not stored, because "+blocked
 			continue
 		}
 		if _, seen := byOwner[b]; !seen {
@@ -234,6 +236,48 @@ func (r *Reconciler) store(ctx context.Context, b FirmwareBackend, a Assignment,
 		}
 	}
 	return results, reboot
+}
+
+// RaiseMaxVFs stores the VF limit n on every port whose stored limit is
+// lower (the active one, when no backend can read the stored one). It leaves
+// the SR-IOV enable as it is. Every port is read before the first write.
+func RaiseMaxVFs(ctx context.Context, log *slog.Logger, backends []FirmwareBackend, pfs []PF, n int) (changed bool, err error) {
+	want := &FirmwareSettings{MaxVFs: &n}
+	type target struct {
+		pf    *PF
+		owner FirmwareBackend
+	}
+	var targets []target
+	for i := range pfs {
+		pf := &pfs[i]
+		view := readFirmware(ctx, backends, pf, want, ToolsOpenSource)
+		current := pf.TotalVFs
+		if s := view.stored[SettingMaxVFs]; s != "" {
+			if current, err = strconv.Atoi(s); err != nil {
+				return false, fmt.Errorf("VF limit of %s: %w", pf.Interface, err)
+			}
+		}
+		log.Info("VF limit of the ConnectX port", "interface", pf.Interface, "current", current, "target", n)
+		if current >= n {
+			continue
+		}
+		owner := view.owner[SettingMaxVFs]
+		if owner == nil {
+			return false, fmt.Errorf("VF limit of %s: %s", pf.Interface, view.notes[SettingMaxVFs])
+		}
+		targets = append(targets, target{pf, owner})
+	}
+	for _, t := range targets {
+		if _, err := t.owner.Apply(ctx, t.pf, want); err != nil {
+			return changed, fmt.Errorf("VF limit of %s: %s: %w", t.pf.Interface, t.owner.Name(), err)
+		}
+		changed = true
+		after := readFirmware(ctx, []FirmwareBackend{t.owner}, t.pf, want, ToolsOpenSource)
+		if got := after.stored[SettingMaxVFs]; got != strconv.Itoa(n) {
+			return changed, fmt.Errorf("VF limit of %s: stored %q after the set of %d", t.pf.Interface, got, n)
+		}
+	}
+	return changed, nil
 }
 
 func (r *Reconciler) logger() *slog.Logger {
