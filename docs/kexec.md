@@ -89,7 +89,8 @@ entry). In short:
 | `DefaultEntry` returns an error (refused shape, no `grub.cfg`) | Reboot. | `handoff=reboot` |
 | `kexec_file_load` fails (for example a kernel signature that lockdown rejects, section 4) | Reboot. | `handoff=kexec` was announced; the actual handoff is a reboot. CAPRF does not power cycle in either case. |
 | `reboot(LINUX_REBOOT_CMD_KEXEC)` returns | Reboot. | as above |
-| A/B preserve-existing and any of the above | Power off. | `handoff=poweroff` when known in advance |
+| A/B preserve-existing with Secure Boot on | Reboot. GRUB on the ESP starts the new slot once ([ab-partitioning.md](ab-partitioning.md#secure-boot)). | `handoff=reboot` |
+| A/B preserve-existing with Secure Boot off and any of the above | Power off. | `handoff=poweroff` when known in advance |
 
 ## 2. Firmware and hardware state that kexec skips
 

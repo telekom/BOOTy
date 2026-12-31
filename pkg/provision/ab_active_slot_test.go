@@ -12,6 +12,31 @@ import (
 	"github.com/telekom/BOOTy/pkg/disk"
 )
 
+// fakeMounts mounts the directories of devices: a mount moves the directory
+// to the mountpoint, an unmount back. It records the writable mounts.
+func fakeMounts(t *testing.T, devices map[string]string) map[string]bool {
+	t.Helper()
+	written, mounted := map[string]bool{}, map[string]string{}
+	mount := func(writable bool) func(context.Context, *disk.Manager, string, string) error {
+		return func(_ context.Context, _ *disk.Manager, device, dir string) error {
+			if devices[device] == "" {
+				t.Errorf("unexpected mount of %s", device)
+			}
+			written[device] = written[device] || writable
+			if err := os.Remove(dir); err != nil {
+				return err
+			}
+			mounted[dir] = devices[device]
+			return os.Rename(mounted[dir], dir)
+		}
+	}
+	oldRO, oldRW, oldUnmount := mountReadOnlyPart, mountWritablePart, unmountPart
+	mountReadOnlyPart, mountWritablePart = mount(false), mount(true)
+	unmountPart = func(_ *disk.Manager, dir string) error { return os.Rename(dir, mounted[dir]) }
+	t.Cleanup(func() { mountReadOnlyPart, mountWritablePart, unmountPart = oldRO, oldRW, oldUnmount })
+	return written
+}
+
 func TestPointFirmwareToActiveSlot(t *testing.T) {
 	complete := grubHandoffConfig(grubMarkerPrefix + "aa")
 	trial := "search --file " + grubMarkerPrefix + "dd\n" + complete
@@ -31,7 +56,6 @@ func TestPointFirmwareToActiveSlot(t *testing.T) {
 		{name: "empty", cfg: "", want: "cc", wantCfg: grubHandoffConfig(grubMarkerPrefix + "cc"), slotWritten: true, espWritten: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A mount moves the directory to the mountpoint, an unmount back.
 			esp, slot := t.TempDir(), t.TempDir()
 			mustMkdir(t, filepath.Join(esp, "EFI/BOOT"), 0o755)
 			mustMkdir(t, filepath.Join(esp, "EFI/ubuntu"), 0o755)
@@ -41,24 +65,10 @@ func TestPointFirmwareToActiveSlot(t *testing.T) {
 			if tc.marker != "" {
 				writeFile(t, filepath.Join(slot, grubMarkerPrefix+tc.marker), "/dev/sda3\n")
 			}
-			written, mounted := map[string]bool{}, map[string]string{}
-			mount := func(writable bool) func(context.Context, *disk.Manager, string, string) error {
-				return func(_ context.Context, _ *disk.Manager, device, dir string) error {
-					written[device] = written[device] || writable
-					if err := os.Remove(dir); err != nil {
-						return err
-					}
-					mounted[dir] = map[string]string{"/dev/sda1": esp, "/dev/sda3": slot}[device]
-					return os.Rename(mounted[dir], dir)
-				}
-			}
-			oldRO, oldRW, oldUnmount, oldID := mountReadOnlyPart, mountWritablePart, unmountPart, newEFIFallbackHandoffID
-			mountReadOnlyPart, mountWritablePart = mount(false), mount(true)
-			unmountPart = func(_ *disk.Manager, dir string) error { return os.Rename(dir, mounted[dir]) }
+			written := fakeMounts(t, map[string]string{"/dev/sda1": esp, "/dev/sda3": slot})
+			oldID := newEFIFallbackHandoffID
 			newEFIFallbackHandoffID = func() (string, error) { return "cc", nil }
-			t.Cleanup(func() {
-				mountReadOnlyPart, mountWritablePart, unmountPart, newEFIFallbackHandoffID = oldRO, oldRW, oldUnmount, oldID
-			})
+			t.Cleanup(func() { newEFIFallbackHandoffID = oldID })
 
 			cfg := &config.MachineConfig{}
 			cfg.Provision.AB = config.ABConfig{PreserveExisting: true, ActiveSlot: config.ABSlotB}

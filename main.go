@@ -2417,6 +2417,11 @@ func tryKexec(cfg *config.MachineConfig, firmwareChanged bool, releaseTarget fun
 		return false
 	}
 
+	if cfg.Provision.AB.FirmwareTrial {
+		slog.Info("secure boot is on, the firmware starts the new A/B slot; skipping kexec")
+		return false
+	}
+
 	if firmwareChanged {
 		slog.Info("firmware values changed during provisioning, hard reboot required — skipping kexec")
 		return false

@@ -38,6 +38,7 @@ func TestPlannedHandoff(t *testing.T) {
 		{name: "secure boot re-enable", mutate: func(c *config.MachineConfig) { c.Provision.SecureBoot.ReEnable = true }, root: withGrub, want: HandoffReboot},
 		{name: "firmware changed", firmware: true, root: withGrub, want: HandoffReboot},
 		{name: "a/b kexec", mutate: ab, root: withGrub, want: HandoffKexec},
+		{name: "a/b with secure boot", mutate: func(c *config.MachineConfig) { ab(c); c.Provision.AB.FirmwareTrial = true }, root: withGrub, want: HandoffReboot},
 		{name: "a/b without entry", mutate: ab, root: noGrub, want: HandoffPowerOff},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

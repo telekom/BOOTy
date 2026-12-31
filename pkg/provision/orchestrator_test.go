@@ -246,8 +246,8 @@ func TestProvisionStepCount(t *testing.T) {
 
 	// Use the shared provisionSteps() method from orchestrator.go.
 	steps := o.provisionSteps()
-	if len(steps) != 57 {
-		t.Fatalf("expected 57 provisioning steps, got %d", len(steps))
+	if len(steps) != 59 {
+		t.Fatalf("expected 59 provisioning steps, got %d", len(steps))
 	}
 }
 
@@ -5382,7 +5382,10 @@ func TestNoHostWriterRunsAfterCopyMachineFiles(t *testing.T) {
 		// Writes mok-enroll.efi to the FAT ESP, which has no symlinks, and
 		// reads the certificate through os.Root.
 		"enroll-module-signing-key": true,
-		"teardown-chroot":           true,
+		// Writes the GRUB marker of the slot (ensureTargetParentWithinRoot,
+		// atomic rename) and two files on the FAT ESP.
+		"stage-ab-trial":  true,
+		"teardown-chroot": true,
 		// Closes the unmounted LUKS2 mapping; writes nothing into the root.
 		"close-encrypted-disk": true,
 		"report-success":       true,
