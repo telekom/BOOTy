@@ -563,7 +563,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `step made no progress within its budget, stopping the watchdog keepalive; the hardware resets the host`: `budget`, `code`, `idle`, `reset_within`, `step`
 
-### WARN (404 messages)
+### WARN (405 messages)
 
 #### WARN `.`
 
@@ -929,6 +929,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `Secure Boot updates of the image are not applied (SECUREBOOT_APPLY_DBX_UPDATES=false); if secureboot-db applies one on the first boot, PCR 7 changes after the binding`
 - `bundled EFI fallback loader unavailable, falling back to target-root grub-install`: `error`
 - `cannot create serial console run directory`: `error`, `path`
+- `cannot create the mountpoint of a tmpfs entry`: `error`, `mountpoint`
 - `cannot list target disk partitions`: `disk`, `error`
 - `cannot publish serial console artifact for CAPRF`: `error`, `path`
 - `cannot resolve the /boot fstab source on the target disk, keeping /boot on the root filesystem`: `source`
@@ -1062,7 +1063,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `progress resumed, petting the watchdog again`: `step`
 - `watchdog keepalive failed`: `error`
 
-### INFO (496 messages)
+### INFO (497 messages)
 
 #### INFO `.`
 
@@ -1492,6 +1493,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `installed bundled EFI fallback loader`: `loader`, `marker`, `root`
 - `keeping target root mounted for kexec`: `root`
 - `keeping the target resolv.conf`
+- `keeping the tmpfs entries of the image fstab`: `mountpoints`
 - `machine command output`: `file`, `line`
 - `mellanox SR-IOV setup disabled`: `numVFs`
 - `mellanox firmware values changed, hard reboot required`

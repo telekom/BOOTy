@@ -116,6 +116,9 @@ func TestLayeredLayoutSystemABVM(t *testing.T) {
 	if strings.Contains(fstab, "tmpfs /tmp ") {
 		t.Errorf("fstab keeps the image tmpfs /tmp next to the layout partition:\n%s", fstab)
 	}
+	if info, err := os.Stat(filepath.Join(slotA, "scratch")); err != nil || !info.IsDir() {
+		t.Errorf("BOOTy did not create the mountpoint of the kept tmpfs /scratch: %v", err)
+	}
 	// The slot is a block copy of the image root: the files below the data
 	// mountpoints stay there, with all metadata, under the mounts.
 	assertLayeredEntries(t, slotA, "", false, layeredCheck{})
@@ -186,6 +189,9 @@ func TestLayeredLayoutPartitionLayoutVM(t *testing.T) {
 	}
 	if strings.Contains(fstab, "tmpfs /tmp ") {
 		t.Errorf("fstab keeps the image tmpfs /tmp next to the layout partition:\n%s", fstab)
+	}
+	if info, err := os.Stat(filepath.Join(root, "scratch")); err != nil || !info.IsDir() {
+		t.Errorf("BOOTy did not create the mountpoint of the kept tmpfs /scratch: %v", err)
 	}
 	// The root is a block copy of the image root and keeps everything.
 	assertLayeredEntries(t, root, "", false, layeredCheck{})
