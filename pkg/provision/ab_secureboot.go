@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 
+	"github.com/telekom/BOOTy/pkg/config"
 	"github.com/telekom/BOOTy/pkg/image"
 )
 
@@ -26,10 +28,14 @@ const (
 	grubEnvSize = 1024
 )
 
-// errNoSignedLoader is the refusal of an A/B run with Secure Boot on that
-// would leave a host the firmware does not start.
-var errNoSignedLoader = errors.New("no signed boot loader for Secure Boot: an A/B installation needs " +
+// errNoSignedLoader is the refusal of a run with Secure Boot on that would
+// leave a host the firmware does not start.
+var errNoSignedLoader = errors.New("no signed boot loader for Secure Boot: an A/B or PARTITION_LAYOUT installation needs " +
 	"the shim and GRUB of Ubuntu or Debian (EFI/<vendor>/shim*.efi and grub*.efi) on the EFI system partition")
+
+// errESPTooSmall is the refusal of an installation whose new EFI system
+// partition cannot hold the one of the image.
+var errESPTooSmall = errors.New("the EFI system partition of the image does not fit into the new one (AB_BOOT_SIZE_MB or sizeMB in PARTITION_LAYOUT)")
 
 // hasSignedBootLoader reports whether the EFI system partition of the image
 // has the shim and GRUB of a distribution. Tests replace it.
@@ -42,26 +48,23 @@ var hasSignedBootLoader = func(ctx context.Context, url string) (bool, error) {
 	return vendor != "", err //nolint:wrapcheck // the caller names the step
 }
 
-// checkABSecureBoot runs before the first destructive step. The firmware
-// refuses BOOTy's own removable loader with Secure Boot on, so a new A/B
-// installation needs an image with a signed one. An upgrade cannot kexec
-// into every kernel under lockdown, so it starts the new slot through the
-// firmware and needs a signed loader on the ESP of the host.
-func (o *Orchestrator) checkABSecureBoot(ctx context.Context) error {
+// efiPartitionSize is replaced by tests.
+var efiPartitionSize = image.EFIPartitionSize
+
+// checkSecureBootLoader runs before the first destructive step. The firmware
+// refuses BOOTy's own removable loader with Secure Boot on, so a new A/B or
+// PARTITION_LAYOUT installation needs an image with a signed one. An upgrade
+// cannot kexec into every kernel under lockdown, so it starts the new slot
+// through the firmware and needs a signed loader on the ESP of the host.
+func (o *Orchestrator) checkSecureBootLoader(ctx context.Context) error {
 	o.cfg.Provision.AB.FirmwareTrial = false // a standby run can reuse the config
-	if !o.isABImageMode() {
-		return nil
+	layout := o.cfg.Provision.Disk.PartitionLayout
+	if !o.isABImageMode() && (layout == nil || o.encryptionEnabled()) {
+		return nil // the image brings its own ESP, or encryption installs a UKI
 	}
-	on, err := o.secureBootEnabled()
-	unknown := errors.Is(err, fs.ErrNotExist) && efiVarsMissing()
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("read the Secure Boot state: %w", err)
-	}
-	if unknown {
-		o.log.Warn("the EFI variables are not available, the Secure Boot state is unknown")
-		// An upgrade tries kexec: if the lockdown of Secure Boot refuses it,
-		// the host powers off and the firmware starts the active slot.
-		on = !o.cfg.Provision.AB.PreserveExisting
+	on, err := o.assumeSecureBoot()
+	if err != nil {
+		return err
 	}
 	if !on && !o.cfg.Provision.SecureBoot.ReEnable {
 		return nil
@@ -71,6 +74,9 @@ func (o *Orchestrator) checkABSecureBoot(ctx context.Context) error {
 		return o.checkUpgradeESP(ctx)
 	}
 	o.signedLoaderRequired = true
+	if !o.isABImageMode() && layoutESP(layout) == -1 {
+		return &PermanentError{Err: fmt.Errorf("the partition layout has no partition for /boot/efi: %w", errNoSignedLoader)}
+	}
 	ok, err := hasSignedBootLoader(ctx, o.bestImageURL)
 	if err != nil {
 		err = classifyImageStreamError(o.bestImageURL, err)
@@ -83,6 +89,63 @@ func (o *Orchestrator) checkABSecureBoot(ctx context.Context) error {
 		return &PermanentError{Err: fmt.Errorf("image %s: %w", image.RedactURL(o.bestImageURL), errNoSignedLoader)}
 	}
 	return nil
+}
+
+// checkBootLoaderImage is check-secureboot-loader.
+func (o *Orchestrator) checkBootLoaderImage(ctx context.Context) error {
+	if err := o.checkSecureBootLoader(ctx); err != nil {
+		return err
+	}
+	return o.checkESPSize(ctx)
+}
+
+// checkESPSize fails before the wipe when stream-image could not copy the ESP
+// of the image, because the new partition is smaller.
+func (o *Orchestrator) checkESPSize(ctx context.Context) error {
+	sizeMB := 0
+	switch {
+	case o.isABImageMode():
+		if o.cfg.Provision.AB.PreserveExisting {
+			return nil // keeps the ESP
+		}
+		sizeMB = o.cfg.Provision.AB.WithDefaults().BootSizeMB
+	case o.signedLoaderRequired:
+		layout := o.cfg.Provision.Disk.PartitionLayout
+		sizeMB = layout.Partitions[layoutESP(layout)].SizeMB
+	}
+	if sizeMB == 0 {
+		return nil // no copy, or the partition gets the rest of the disk
+	}
+	need, err := efiPartitionSize(ctx, o.bestImageURL)
+	if err != nil {
+		return fmt.Errorf("reading the partition table of the image before the disk wipe: %w", classifyImageStreamError(o.bestImageURL, err))
+	}
+	if have := int64(sizeMB) << 20; need > have {
+		return &PermanentError{Err: fmt.Errorf("%w: image %s has %d bytes, the partition for /boot/efi %d (%d MiB)",
+			errESPTooSmall, image.RedactURL(o.bestImageURL), need, have, sizeMB)}
+	}
+	return nil
+}
+
+// layoutESP returns the index of the /boot/efi partition, or -1.
+func layoutESP(layout *config.PartitionLayout) int {
+	return slices.IndexFunc(layout.Partitions, func(p config.Partition) bool { return p.Mountpoint == "/boot/efi" })
+}
+
+// assumeSecureBoot reports whether Secure Boot is on. For an installation it
+// also returns true when the state is unknown.
+func (o *Orchestrator) assumeSecureBoot() (bool, error) {
+	on, err := o.secureBootEnabled()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("read the Secure Boot state: %w", err)
+	}
+	if err != nil && efiVarsMissing() {
+		o.log.Warn("the EFI variables are not available, the Secure Boot state is unknown")
+		// An upgrade tries kexec: if the lockdown of Secure Boot refuses it,
+		// the host powers off and the firmware starts the active slot.
+		return !o.cfg.Provision.AB.PreserveExisting, nil
+	}
+	return on, nil
 }
 
 // efiVarsMissing reports a UEFI host without any EFI variable: efivarfs is
@@ -200,7 +263,7 @@ func (o *Orchestrator) disableABTrial(ctx context.Context) error {
 	})
 }
 
-// requireInstalledSignedLoader repeats the check of checkABSecureBoot on the
+// requireInstalledSignedLoader repeats the check of checkSecureBootLoader on the
 // ESP that stream-image wrote.
 func (o *Orchestrator) requireInstalledSignedLoader() error {
 	if !o.signedLoaderRequired {

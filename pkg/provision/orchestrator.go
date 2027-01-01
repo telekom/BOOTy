@@ -126,8 +126,8 @@ type Orchestrator struct {
 	imageLayoutMount string
 	bestImageURL     string // resolved by verify-image, reused by stream-image
 
-	// signedLoaderRequired is set by check-secureboot-loader for a new A/B
-	// installation that must boot with Secure Boot on.
+	// signedLoaderRequired is set by check-secureboot-loader for a new A/B or
+	// PARTITION_LAYOUT installation that must boot with Secure Boot on.
 	signedLoaderRequired bool
 	imageDigest          string           // OCI manifest digest that verify-image resolved
 	report               *ProvisionReport // built by write-provision-report
@@ -188,7 +188,7 @@ func (o *Orchestrator) provisionSteps() []Step {
 		{"validate-provision-inputs", o.validateProvisionInputs},
 		{"verify-image", o.verifyImageSignature},
 		{"mount-efivarfs", o.mountEFIVars},
-		{"check-secureboot-loader", o.checkABSecureBoot},
+		{"check-secureboot-loader", o.checkBootLoaderImage},
 		{"disable-lvm", o.disableLVM},
 		{"stop-raid", o.stopRAID}, // can zero RAID superblocks
 		{"remove-efi-entries", o.removeEFIBootEntries},
@@ -2041,12 +2041,16 @@ func (o *Orchestrator) streamPartitionLayoutRootImage(ctx context.Context, bestU
 	if err := o.parsePartitionsFromLayout(ctx); err != nil {
 		return err
 	}
-	o.log.Info("streaming image into partition layout root", "url", image.RedactURL(bestURL), "disk", o.targetDisk, "root", o.rootPartition)
-	if err := streamRootImageFn(ctx, bestURL, image.RootTarget{
+	target := image.RootTarget{
 		RootPartition:       o.rootPartition,
 		SourceRootLabel:     o.cfg.Provision.Image.SourceRootLabel,
 		SourceRootPartition: o.cfg.Provision.Image.SourceRootPartition,
-	}, opts...); err != nil {
+	}
+	if o.signedLoaderRequired {
+		target.BootPartition = o.bootPartition
+	}
+	o.log.Info("streaming image into partition layout root", "url", image.RedactURL(bestURL), "disk", o.targetDisk, "root", o.rootPartition)
+	if err := streamRootImageFn(ctx, bestURL, target, opts...); err != nil {
 		return classifyImageStreamError(bestURL, err)
 	}
 	return nil

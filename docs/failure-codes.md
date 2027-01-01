@@ -76,9 +76,10 @@ and, with `OOB_EFI_VAR`, in the `BootyLastResult` UEFI variable.
 | `BOOTY-DSK-029` | hardware | `crypto-erase` | Crypto-erase of a LUKS2 device before the deprovision wipe failed: damaged header, cryptsetup luksErase, overwrite or check. DEPROVISION_CRYPTO_ERASE=false skips it. |
 | `BOOTY-EFI-001` | environment | `mount-efivarfs` | Mounting efivarfs failed. |
 | `BOOTY-EFI-002` | environment | `*` | EFI variables unavailable. |
-| `BOOTY-EFI-014` | permanent | `*` | Secure Boot is on, and the image for a new A/B installation (also a qcow2 image, which cannot be checked) or the ESP of an A/B upgrade has no signed boot loader. Found before the disk changes. |
+| `BOOTY-EFI-014` | permanent | `*` | Secure Boot is on, and the image or layout for a new A/B or PARTITION_LAYOUT installation (also a qcow2 image, which cannot be checked) or the ESP of an A/B upgrade has no signed boot loader. Found before the disk changes. |
 | `BOOTY-EFI-015` | environment | `check-secureboot-loader` | Reading the Secure Boot state, or the image to look for a signed boot loader before the disk wipe, failed. The disk is unchanged. |
 | `BOOTY-EFI-016` | hardware | `stage-ab-trial` | Preparing the firmware boot of the new A/B slot failed. The firmware starts the active slot. |
+| `BOOTY-EFI-017` | config | `*` | The EFI system partition of the image is larger than AB_BOOT_SIZE_MB or the /boot/efi partition of PARTITION_LAYOUT. Found before the disk changes. |
 | `BOOTY-EFI-003` | hardware | `remove-efi-entries` | Removing EFI boot entries failed. |
 | `BOOTY-EFI-004` | hardware | `remove-all-efi-entries` | Removing all EFI boot entries failed. |
 | `BOOTY-EFI-005` | config | `install-esp-sync` | Installing ESP sync failed. |

@@ -79,7 +79,37 @@ func abSecureBootConfig(preserve bool) *config.MachineConfig {
 	return cfg
 }
 
-func TestCheckABSecureBoot(t *testing.T) {
+func layoutConfig(firstMountpoint string) *config.MachineConfig {
+	cfg := &config.MachineConfig{}
+	cfg.Provision.Disk.PartitionLayout = &config.PartitionLayout{Partitions: []config.Partition{
+		{Label: "first", Filesystem: "vfat", Mountpoint: firstMountpoint},
+		{Label: "root", Filesystem: "ext4", Mountpoint: "/"},
+	}}
+	return cfg
+}
+
+// Only an installation that needs the signed loader gets the ESP of the image.
+func TestPartitionLayoutStreamsESPForSignedLoader(t *testing.T) {
+	var got image.RootTarget
+	old := streamRootImageFn
+	streamRootImageFn = func(_ context.Context, _ string, target image.RootTarget, _ ...image.StreamOpts) error {
+		got = target
+		return nil
+	}
+	t.Cleanup(func() { streamRootImageFn = old })
+	for required, want := range map[bool]string{true: "/dev/sda1", false: ""} {
+		o := newTestOrchestrator(t, layoutConfig("/boot/efi"), &mockProvider{})
+		o.targetDisk, o.bestImageURL, o.signedLoaderRequired = "/dev/sda", "https://images.local/node.img.zst", required
+		if err := o.streamImage(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got.BootPartition != want || got.RootPartition != "/dev/sda2" {
+			t.Errorf("signed loader required %v: target = %+v", required, got)
+		}
+	}
+}
+
+func TestCheckSecureBootLoader(t *testing.T) {
 	for _, tc := range []struct {
 		name                           string
 		cfg                            *config.MachineConfig
@@ -91,6 +121,10 @@ func TestCheckABSecureBoot(t *testing.T) {
 		{name: "signed image", cfg: abSecureBootConfig(false), secureBoot: true, signed: true, wantProbe: true},
 		{name: "unsigned image", cfg: abSecureBootConfig(false), secureBoot: true, wantProbe: true, wantErr: true},
 		{name: "unsigned image, re-enable", cfg: abSecureBootConfig(false), reEnable: true, wantProbe: true, wantErr: true},
+		{name: "partition layout, signed image", cfg: layoutConfig("/boot/efi"), secureBoot: true, signed: true, wantProbe: true},
+		{name: "partition layout, unsigned image", cfg: layoutConfig("/boot/efi"), secureBoot: true, wantProbe: true, wantErr: true},
+		{name: "partition layout without ESP", cfg: layoutConfig("/boot"), secureBoot: true, signed: true, wantErr: true},
+		{name: "partition layout, off", cfg: layoutConfig("/boot/efi")},
 		{name: "upgrade", cfg: abSecureBootConfig(true), secureBoot: true, wantReboot: true},
 		{name: "upgrade, off", cfg: abSecureBootConfig(true)},
 	} {
@@ -110,7 +144,7 @@ func TestCheckABSecureBoot(t *testing.T) {
 				writeVendorESP(t, esp)
 				o = newUpgrade(t, tc.cfg, esp)
 			}
-			err := o.checkABSecureBoot(context.Background())
+			err := o.checkSecureBootLoader(context.Background())
 			if errors.Is(err, errNoSignedLoader) != tc.wantErr || (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, want refusal %v", err, tc.wantErr)
 			}
@@ -125,17 +159,17 @@ func TestCheckABSecureBoot(t *testing.T) {
 }
 
 // An upgrade that the firmware could not start must fail before stop-raid.
-func TestCheckABSecureBootUpgradeESP(t *testing.T) {
+func TestCheckSecureBootLoaderUpgradeESP(t *testing.T) {
 	withSecureBoot(t, true)
 	cfg, esp := abSecureBootConfig(true), t.TempDir()
 	o := newUpgrade(t, cfg, esp)
 	layout := cfg.Provision.Disk.PartitionLayout
-	if err := o.checkABSecureBoot(context.Background()); !isPermanent(err) || codeFor("check-secureboot-loader", err) != codeNoSignedLoader {
+	if err := o.checkSecureBootLoader(context.Background()); !isPermanent(err) || codeFor("check-secureboot-loader", err) != codeNoSignedLoader {
 		t.Fatalf("ESP without a signed loader: %v", err)
 	}
 
 	writeVendorESP(t, esp)
-	if err := o.checkABSecureBoot(context.Background()); err != nil {
+	if err := o.checkSecureBootLoader(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(esp, abTrialEnv)); !os.IsNotExist(err) {
@@ -158,7 +192,7 @@ func TestResumeDisablesABTrialUntilTheEnd(t *testing.T) {
 	esp := t.TempDir()
 	writeVendorESP(t, esp)
 	writeFile(t, filepath.Join(esp, abTrialEnv), "booty_trial=1\n")
-	if err := newUpgrade(t, abSecureBootConfig(true), esp).checkABSecureBoot(context.Background()); err != nil {
+	if err := newUpgrade(t, abSecureBootConfig(true), esp).checkSecureBootLoader(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if env, err := os.ReadFile(filepath.Join(esp, abTrialEnv)); err != nil || !strings.Contains(string(env), "booty_trial=0\n") {
@@ -172,14 +206,61 @@ func TestResumeDisablesABTrialUntilTheEnd(t *testing.T) {
 }
 
 // In a container the EFI variables are those of the container host.
-func TestCheckABSecureBootInContainer(t *testing.T) {
+func TestCheckSecureBootLoaderInContainer(t *testing.T) {
 	withSecureBoot(t, true)
 	marker := filepath.Join(t.TempDir(), ".dockerenv")
 	writeFile(t, marker, "")
 	containerMarkers = []string{marker}
 	cfg := abSecureBootConfig(true)
-	if err := newTestOrchestrator(t, cfg, &mockProvider{}).checkABSecureBoot(context.Background()); err != nil || cfg.Provision.AB.FirmwareTrial {
+	if err := newTestOrchestrator(t, cfg, &mockProvider{}).checkSecureBootLoader(context.Background()); err != nil || cfg.Provision.AB.FirmwareTrial {
 		t.Fatalf("err = %v, firmware trial %v", err, cfg.Provision.AB.FirmwareTrial)
+	}
+}
+
+func TestCheckESPSize(t *testing.T) {
+	ab := func(preserve bool) *config.MachineConfig {
+		cfg := abSecureBootConfig(preserve)
+		cfg.Provision.AB.BootSizeMB = 64
+		return cfg
+	}
+	layout := func(sizeMB int) *config.MachineConfig {
+		cfg := layoutConfig("/boot/efi")
+		cfg.Provision.Disk.PartitionLayout.Partitions[0].SizeMB = sizeMB
+		return cfg
+	}
+	for _, tc := range []struct {
+		name                 string
+		cfg                  *config.MachineConfig
+		secureBoot           bool
+		espMB                int64
+		wantProbe, wantError bool
+	}{
+		{name: "A/B fits", cfg: ab(false), espMB: 64, wantProbe: true},
+		{name: "A/B too small", cfg: ab(false), espMB: 65, wantProbe: true, wantError: true},
+		{name: "A/B upgrade", cfg: ab(true), espMB: 65},
+		{name: "layout too small", cfg: layout(64), secureBoot: true, espMB: 65, wantProbe: true, wantError: true},
+		{name: "layout fits", cfg: layout(64), secureBoot: true, espMB: 64, wantProbe: true},
+		{name: "layout with the rest of the disk", cfg: layout(0), secureBoot: true, espMB: 65},
+		{name: "layout without copy", cfg: layout(64), espMB: 65},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSecureBoot(t, tc.secureBoot)
+			probed := false
+			oldSize, oldLoader := efiPartitionSize, hasSignedBootLoader
+			efiPartitionSize = func(context.Context, string) (int64, error) {
+				probed = true
+				return tc.espMB << 20, nil
+			}
+			hasSignedBootLoader = func(context.Context, string) (bool, error) { return true, nil }
+			t.Cleanup(func() { efiPartitionSize, hasSignedBootLoader = oldSize, oldLoader })
+			err := newTestOrchestrator(t, tc.cfg, &mockProvider{}).checkBootLoaderImage(context.Background())
+			if (err != nil) != tc.wantError || probed != tc.wantProbe {
+				t.Fatalf("err = %v, probed = %v", err, probed)
+			}
+			if tc.wantError && (!isPermanent(err) || codeFor("check-secureboot-loader", err) != "BOOTY-EFI-017") {
+				t.Fatalf("err = %v, want a permanent BOOTY-EFI-017", err)
+			}
+		})
 	}
 }
 
@@ -212,7 +293,7 @@ func TestCheckSecureBootLoaderRetries(t *testing.T) {
 }
 
 // The check must run before every step that changes the host.
-func TestCheckABSecureBootRunsBeforeChanges(t *testing.T) {
+func TestCheckSecureBootLoaderRunsBeforeChanges(t *testing.T) {
 	o := newTestOrchestrator(t, &config.MachineConfig{}, &mockProvider{})
 	steps := o.provisionSteps()
 	check := requireStepIndex(t, steps, "check-secureboot-loader")
@@ -379,7 +460,7 @@ func TestInstallSignedLoaderKeepsEqualFiles(t *testing.T) {
 }
 
 // A failed mount of efivarfs must not skip the check of the image.
-func TestCheckABSecureBootWithoutEFIVars(t *testing.T) {
+func TestCheckSecureBootLoaderWithoutEFIVars(t *testing.T) {
 	firmware := t.TempDir()
 	t.Cleanup(SetEFIFirmwarePathForTest(firmware))
 	oldDir, oldMarkers, oldProbe := reportEFIVarsDir, containerMarkers, hasSignedBootLoader
@@ -390,7 +471,7 @@ func TestCheckABSecureBootWithoutEFIVars(t *testing.T) {
 
 	check := func(preserve bool) error {
 		o := newTestOrchestrator(t, abSecureBootConfig(preserve), &mockProvider{})
-		return o.checkABSecureBoot(context.Background())
+		return o.checkSecureBootLoader(context.Background())
 	}
 	if err := check(false); !errors.Is(err, errNoSignedLoader) {
 		t.Fatalf("installation without EFI variables: %v", err)

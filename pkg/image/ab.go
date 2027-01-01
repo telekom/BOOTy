@@ -34,7 +34,10 @@ type ABTargets struct {
 
 // RootTarget names an already-created target root partition for custom layouts.
 type RootTarget struct {
-	RootPartition       string
+	RootPartition string
+	// BootPartition also gets the EFI system partition of the image, unless
+	// it is empty.
+	BootPartition       string
 	SourceRootLabel     string
 	SourceRootPartition int
 }
@@ -118,6 +121,7 @@ func StreamRoot(ctx context.Context, url string, target RootTarget, opts ...Stre
 	slog.Info("root image streaming", "url", RedactURL(url), "root", target.RootPartition)
 	return streamSelectedImagePayload(ctx, url, ABTargets{
 		RootPartition:       target.RootPartition,
+		BootPartition:       target.BootPartition,
 		SourceRootLabel:     target.SourceRootLabel,
 		SourceRootPartition: target.SourceRootPartition,
 	}, opts...)

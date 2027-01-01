@@ -96,3 +96,18 @@ func TestInspectBootPartition(t *testing.T) {
 		t.Fatal("a truncated image must fail")
 	}
 }
+
+func TestEFIPartitionSize(t *testing.T) {
+	raw := testGPTImage(t)
+	parts, err := parseGPTPartitions(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	esp, _ := selectSourceBootPartition(parts)
+	if got, err := efiPartitionSize(bytes.NewReader(raw)); err != nil || got == 0 || got != esp.Size*gptSectorSize {
+		t.Fatalf("efiPartitionSize = %d, %v; want %d sectors", got, err, esp.Size)
+	}
+	if got, err := efiPartitionSize(bytes.NewReader(make([]byte, 4096))); err != nil || got != 0 {
+		t.Fatalf("image without partitions = %d, %v", got, err)
+	}
+}
