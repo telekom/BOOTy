@@ -145,6 +145,9 @@ slot that was in use as `activeSlot`.
 If the power fails between these two steps, both slots can have the marker, and
 the firmware can start either of them. Both are still complete.
 
+If BOOTy cannot create the marker, for example because the active slot is full or
+read-only, the update stops. The target slot is unchanged.
+
 BOOTy does not write to the ESP here, unless the `grub.cfg` is empty or
 incomplete. It then replaces the file. FAT has no journal, so a power loss in
 exactly that moment can damage it again.
