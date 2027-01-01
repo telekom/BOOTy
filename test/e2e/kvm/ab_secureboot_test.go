@@ -304,6 +304,23 @@ func TestABSecureBootSlotUUIDVM(t *testing.T) {
 	}
 }
 
+// TestPartitionLayoutSecureBootVM installs with PARTITION_LAYOUT and Secure
+// Boot on, without A/B mode.
+func TestPartitionLayoutSecureBootVM(t *testing.T) {
+	dir := t.TempDir()
+	v1, _ := prepareABImages(t, requireModSignHost(t), dir)
+	m := newABSecureBootVM(t, dir)
+	m.installAB("install with a partition layout", v1, map[string]string{
+		"IMAGE_MODE": "",
+		"PARTITION_LAYOUT": `{"partitions":[{"label":"EFI","sizeMB":256,"filesystem":"vfat","mountpoint":"/boot/efi"},` +
+			`{"label":"data","sizeMB":256,"filesystem":"ext4","mountpoint":"/srv"},{"label":"layout-root","filesystem":"ext4","mountpoint":"/"}]}`,
+	})
+	report := m.check("first boot with a partition layout")
+	requireLine(t, report, "SECUREBOOT=1")
+	requireLine(t, report, "SLOT=layout-root")
+	requireLine(t, report, "VERSION=1")
+}
+
 // TestABSecureBootRefusesUnsignedImageVM installs an image without a signed
 // boot loader with Secure Boot on. BOOTy must stop before it touches the disk.
 func TestABSecureBootRefusesUnsignedImageVM(t *testing.T) {
