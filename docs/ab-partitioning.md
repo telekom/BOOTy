@@ -154,8 +154,6 @@ Limits:
   installation with such a kernel does not boot.
 - BOOTy checks that the loaders exist, not their signatures and not the one of
   the kernel.
-- `PARTITION_LAYOUT` installations outside A/B mode still get the unsigned
-  loader.
 
 ## Shared Data Partitions
 
