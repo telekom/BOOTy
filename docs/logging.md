@@ -563,7 +563,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `step made no progress within its budget, stopping the watchdog keepalive; the hardware resets the host`: `budget`, `code`, `idle`, `reset_within`, `step`
 
-### WARN (407 messages)
+### WARN (410 messages)
 
 #### WARN `.`
 
@@ -927,7 +927,9 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `SRIOV_VERIFY_REBOOT=off: the runtime settings that wait for the firmware change are not verified`: `detail`
 - `Secure Boot update skipped: not a signed signature list`: `error`, `file`, `variable`
 - `Secure Boot updates of the image are not applied (SECUREBOOT_APPLY_DBX_UPDATES=false); if secureboot-db applies one on the first boot, PCR 7 changes after the binding`
+- `both A/B slots have the same file system UUID, GRUB can load the kernel of the other slot`: `fstype`, `uuid`
 - `bundled EFI fallback loader unavailable, falling back to target-root grub-install`: `error`
+- `cannot compare the file system UUIDs of the A/B slots`: `device`, `error`
 - `cannot create serial console run directory`: `error`, `path`
 - `cannot create the mountpoint of a tmpfs entry`: `error`, `mountpoint`
 - `cannot list target disk partitions`: `disk`, `error`
@@ -989,6 +991,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `the firmware refused the Secure Boot update; secureboot-db of the image gets the same answer, so PCR 7 stays`: `error`, `file`, `variable`
 - `the firmware variable has a malformed signature list: comparing with the entries before it`: `entries`, `error`, `variable`
 - `the image layout cannot be encrypted, provisioning without it (DISK_ENCRYPTION_ALLOW_FAILURE)`: `error`
+- `tune2fs not found, both A/B slots keep the same file system UUID`: `uuid`
 
 #### WARN `pkg/realm`
 
@@ -1065,7 +1068,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `progress resumed, petting the watchdog again`: `step`
 - `watchdog keepalive failed`: `error`
 
-### INFO (498 messages)
+### INFO (499 messages)
 
 #### INFO `.`
 
@@ -1484,6 +1487,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `folded operator console parameters into serial console resolution`: `dropped`
 - `fstab entry now valid from both mirror disks`: `from`, `mountpoint`, `to`
 - `fstab: the encrypted partition mounts through its mapping`
+- `gave the A/B target slot its own file system UUID`: `device`, `uuid`
 - `generated fstab for custom layout`
 - `growing the last Linux partition, not the root`: `partition`, `root`
 - `grub.cfg already renamed`: `path`
