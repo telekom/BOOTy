@@ -129,6 +129,7 @@ var failureCodes = []FailureCode{
 	{"BOOTY-EFI-011", ClassPermanent, "enroll-module-signing-key", "Enrolling the module signing key failed."},
 
 	{"BOOTY-OS-001", ClassConfig, "configure-overlayfs", "Overlay file system configuration failed."},
+	{"BOOTY-OS-017", ClassHardware, "keep-ab-node-identity", "Copying the identity of the node from the active A/B slot failed. The active slot is unchanged."},
 	{"BOOTY-OS-002", ClassConfig, "set-hostname", "Setting the host name failed."},
 	{"BOOTY-OS-003", ClassConfig, "copy-provisioner-files", "Copying provisioner files failed."},
 	{"BOOTY-OS-004", ClassConfig, "configure-dns", "DNS configuration failed."},

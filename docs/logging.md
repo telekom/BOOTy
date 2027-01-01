@@ -1011,6 +1011,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `target root still mounted from an earlier attempt, unmounting`: `root`
 - `the EFI variables are not available, the Secure Boot state is unknown`
 - `the UKI signed by the image pipeline keeps its .cmdline: the per-host kernel parameters reach the GRUB fallback entry only`: `params`
+- `the active A/B slot has no usable kubelet.conf, the new slot must join the cluster`
 - `the firmware refused the Secure Boot update; secureboot-db of the image gets the same answer, so PCR 7 stays`: `error`, `file`, `variable`
 - `the firmware variable has a malformed signature list: comparing with the entries before it`: `entries`, `error`, `variable`
 - `the image layout cannot be encrypted, provisioning without it (DISK_ENCRYPTION_ALLOW_FAILURE)`: `error`
@@ -1091,7 +1092,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `progress resumed, petting the watchdog again`: `step`
 - `watchdog keepalive failed`: `error`
 
-### INFO (510 messages)
+### INFO (511 messages)
 
 #### INFO `.`
 
@@ -1507,6 +1508,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `configured target overlayFS`: `mode`, `path`
 - `configuring DNS`: `resolvers`
 - `configuring Mellanox SR-IOV`: `device`, `numVFs`
+- `copied the identity of the node from the active A/B slot`
 - `copying files`: `label`, `src`
 - `creating EFI boot entry`: `disk`, `partition`
 - `crypto-erasing LUKS2 device`: `device`, `headerBytes`, `luksUUID`

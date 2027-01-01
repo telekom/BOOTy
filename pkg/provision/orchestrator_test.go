@@ -246,8 +246,8 @@ func TestProvisionStepCount(t *testing.T) {
 
 	// Use the shared provisionSteps() method from orchestrator.go.
 	steps := o.provisionSteps()
-	if len(steps) != 61 {
-		t.Fatalf("expected 61 provisioning steps, got %d", len(steps))
+	if len(steps) != 62 {
+		t.Fatalf("expected 62 provisioning steps, got %d", len(steps))
 	}
 }
 

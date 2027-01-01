@@ -167,11 +167,14 @@ func (m *modSignVM) refuseUpgrade(name, gzImage, code string, vars map[string]st
 	}
 }
 
-// prepareConfirmImages makes the images of prepareABImages with a kubeconfig.
+// prepareConfirmImages makes the images of prepareABImages with a kubeconfig,
+// or for a node that must join first (nil).
 func prepareConfirmImages(t *testing.T, dir string, kubeconfig []byte, extra func(root string)) (v1, v2 string) {
 	t.Helper()
 	return prepareABImages(t, requireModSignHost(t), dir, func(root string) {
-		writeImageFile(t, root, "etc/kubernetes/kubelet.conf", kubeconfig)
+		if kubeconfig != nil {
+			writeImageFile(t, root, "etc/kubernetes/kubelet.conf", kubeconfig)
+		}
 		writeImageFile(t, root, "etc/systemd/network/10-e2e.network", []byte("[Match]\nName=e*\n[Network]\nDHCP=yes\n"))
 	}, extra)
 }
@@ -187,19 +190,30 @@ func confirmedUpgrade(active, id string) map[string]string {
 // boots with Secure Boot on and off: a healthy slot becomes permanent, and the
 // power cut follows directly. An unhealthy slot and one without an API server
 // return to the slot before. An upgrade that would erase the confirmed slot
-// is refused.
+// is refused. Only the first slot joins the cluster: each later one has the
+// kubeconfig, the machine ID and the SSH host key from an upgrade.
 func TestABConfirmVM(t *testing.T) {
 	dir := t.TempDir()
 	api, kubeconfig := startFakeAPI(t)
-	v1, v2 := prepareConfirmImages(t, dir, kubeconfig, func(string) {})
+	v1, v2 := prepareConfirmImages(t, dir, nil, func(string) {})
 	m := newABSecureBootVM(t, dir)
+	const machineID = "0123456789abcdef0123456789abcdef"
 
 	upgrade := confirmedUpgrade
+	requireKept := func(report string) {
+		t.Helper()
+		requireLine(t, report, "MACHINE_ID="+machineID)
+		requireLine(t, report, "HOST_KEY=e2e host key")
+		requireLine(t, report, "NODE_JOINED=/etc/booty/ab-node-joined")
+	}
 	// boot is checkReported, or runs until the service rebooted ("").
 	boot := func(name, slot, version string, phase abconfirm.Phase, id string) {
 		t.Helper()
 		if phase != "" {
-			m.checkReported(api, name, slot, version, phase, id)
+			report := m.checkReported(api, name, slot, version, phase, id)
+			if id != "" {
+				requireKept(report)
+			}
 			return
 		}
 		t.Logf("=== %s", name)
@@ -210,10 +224,25 @@ func TestABConfirmVM(t *testing.T) {
 		report := modCheckReport(t, name, []byte(out))
 		requireLine(t, report, "SLOT=BOOTY-ROOT-"+slot)
 		requireLine(t, report, "VERSION="+version)
+		requireKept(report)
+	}
+	// join is what the first boot of a node leaves in slot a.
+	join := func() {
+		t.Helper()
+		withDiskPartition(t, m.disk, dir, "ext4", func(root string) {
+			writeImageFile(t, root, "etc/kubernetes/kubelet.conf", kubeconfig)
+			writeImageFile(t, root, "etc/ssh/ssh_host_ed25519_key", []byte("e2e host key\n"))
+			if err := os.Remove(filepath.Join(root, "etc/machine-id")); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			writeImageFile(t, root, "etc/machine-id", []byte(machineID+"\n"))
+		})
 	}
 
 	m.installAB("install", v1, map[string]string{"AB_CONFIRM": "node-ready"})
+	join()
 	boot("first boot", "A", "1", abconfirm.PhaseConfirmed, "")
+	join() // cloud-init replaces the host key in the first boot
 
 	m.installAB("upgrade a to b", v2, upgrade("a", "u1"))
 	boot("slot b becomes permanent", "B", "2", abconfirm.PhaseConfirmed, "u1")

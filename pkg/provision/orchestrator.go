@@ -212,6 +212,7 @@ func (o *Orchestrator) provisionSteps() []Step {
 		{"mount-boot", o.mountBoot},
 		{"mount-shared-data", o.mountSharedData},
 		{"configure-overlayfs", o.configureOverlayFS},
+		{"keep-ab-node-identity", o.keepABNodeIdentity},
 		{"set-hostname", o.setHostname},
 		{"copy-provisioner-files", o.copyProvisionerFiles},
 		{"configure-dns", o.configureDNS},

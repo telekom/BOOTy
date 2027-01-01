@@ -1339,8 +1339,8 @@ func TestProvisionStepsContainEFIVars(t *testing.T) {
 	// disk mirroring steps (mirror-root, configure-mdadm, install-esp-sync, mirror EFI entry)
 	// configure-sriov and the partition layout sources (fetch-partition-layout,
 	// load-image-partition-layout) and write-provision-report.
-	if len(steps) != 61 {
-		t.Errorf("expected 61 provisioning steps, got %d", len(steps))
+	if len(steps) != 62 {
+		t.Errorf("expected 62 provisioning steps, got %d", len(steps))
 	}
 }
 
