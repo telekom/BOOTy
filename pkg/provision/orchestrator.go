@@ -2108,7 +2108,7 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	if err := image.StreamAB(ctx, bestURL, targets, opts...); err != nil {
 		return classifyImageStreamError(bestURL, err)
 	}
-	return nil
+	return o.separateABSlotUUID(ctx)
 }
 
 func (o *Orchestrator) abStreamTargets() image.ABTargets {
@@ -2863,10 +2863,7 @@ func (o *Orchestrator) resolveRootFromLayout(layout *config.PartitionLayout) err
 }
 
 func (o *Orchestrator) checkFilesystem(ctx context.Context) error {
-	if err := o.disk.CheckFilesystem(ctx, o.rootPartition); err != nil {
-		return err
-	}
-	return o.separateABSlotUUID(ctx)
+	return o.disk.CheckFilesystem(ctx, o.rootPartition)
 }
 
 func (o *Orchestrator) enableLVM(ctx context.Context) error {

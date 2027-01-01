@@ -28,6 +28,13 @@ func grubHandoffConfig(marker string) string {
 		"set prefix=($booty_root)/boot/grub\n" + grubHandoffTail
 }
 
+// isGRUBHandoff reports whether BOOTy wrote a grub.cfg of the ESP. That is
+// also true for an empty file and for one that is cut off at any point.
+func isGRUBHandoff(text []byte) bool {
+	return bytes.Contains(text, []byte("booty_root")) ||
+		bytes.HasPrefix([]byte(grubHandoffConfig("")), bytes.Trim(text, "\x00 \n"))
+}
+
 // grubHandoffTail ends every grub.cfg of BOOTy. A file without it was not
 // written completely.
 const grubHandoffTail = "configfile ($booty_root)/boot/grub/grub.cfg\n"
@@ -118,8 +125,7 @@ func writeESPFile(path string, data []byte) error {
 }
 
 // grubHandoffConfigs returns the files on the ESP that select a slot by its
-// marker, and empty ones, by their path on the ESP. Any other file is from a
-// distribution.
+// marker, by their path on the ESP. Any other file is from a distribution.
 func (o *Orchestrator) grubHandoffConfigs(ctx context.Context) (map[string][]byte, error) {
 	configs := map[string][]byte{}
 	err := o.withReadOnlyPartition(ctx, o.bootPartition, func(esp string) error {
@@ -132,7 +138,7 @@ func (o *Orchestrator) grubHandoffConfigs(ctx context.Context) (map[string][]byt
 			if err != nil {
 				return fmt.Errorf("read GRUB configuration: %w", err)
 			}
-			if bytes.Contains(text, []byte(grubMarkerPrefix)) || len(bytes.Trim(text, "\x00 \n")) == 0 {
+			if isGRUBHandoff(text) {
 				rel, err := filepath.Rel(esp, path)
 				if err != nil {
 					return fmt.Errorf("path of %s: %w", path, err)
@@ -156,7 +162,7 @@ func (o *Orchestrator) activeSlotMarker(ctx context.Context) (string, error) {
 	err = o.withReadOnlyPartition(ctx, device, func(root string) error {
 		paths, err := filepath.Glob(filepath.Join(root, grubMarkerPrefix+"*"))
 		for _, path := range paths {
-			if name := filepath.Base(path); grubMarkerName.MatchString(name) {
+			if name := filepath.Base(path); grubMarkerName.MatchString(name) && isRegularFile(path) {
 				marker = filepath.Join(filepath.Dir(grubMarkerPrefix), name)
 			}
 		}
@@ -173,8 +179,15 @@ func (o *Orchestrator) activeSlotMarker(ctx context.Context) (string, error) {
 	return marker, o.addActiveSlotMarkers(ctx, []string{marker})
 }
 
+// isRegularFile is false for a symlink, which GRUB may not be able to open.
+func isRegularFile(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
 // addActiveSlotMarkers creates the markers that the active slot lacks. It
-// mounts the slot writable only when one is missing.
+// mounts the slot writable only when one is missing. It replaces a symlink
+// and fails for a directory.
 func (o *Orchestrator) addActiveSlotMarkers(ctx context.Context, markers []string) error {
 	device, err := o.activeSlotDevice()
 	if err != nil {
@@ -183,11 +196,8 @@ func (o *Orchestrator) addActiveSlotMarkers(ctx context.Context, markers []strin
 	var missing []string
 	err = o.withReadOnlyPartition(ctx, device, func(root string) error {
 		for _, marker := range markers {
-			_, err := os.Lstat(filepath.Join(root, marker))
-			if os.IsNotExist(err) {
+			if !isRegularFile(filepath.Join(root, marker)) {
 				missing = append(missing, marker)
-			} else if err != nil {
-				return fmt.Errorf("looking for the GRUB marker in the active A/B slot: %w", err)
 			}
 		}
 		return nil
