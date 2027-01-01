@@ -109,6 +109,12 @@ func TestPartitionLayoutStreamsESPForSignedLoader(t *testing.T) {
 }
 
 func TestCheckSecureBootLoader(t *testing.T) {
+	ext4ESP, imageLayout := layoutConfig("/boot/efi"), func() *config.MachineConfig {
+		cfg := &config.MachineConfig{}
+		cfg.Provision.Disk.PartitionLayoutImagePath = "/layout.json"
+		return cfg
+	}
+	ext4ESP.Provision.Disk.PartitionLayout.Partitions[0].Filesystem = "ext4"
 	for _, tc := range []struct {
 		name                           string
 		cfg                            *config.MachineConfig
@@ -123,6 +129,9 @@ func TestCheckSecureBootLoader(t *testing.T) {
 		{name: "partition layout, signed image", cfg: layoutConfig("/boot/efi"), secureBoot: true, signed: true, wantProbe: true},
 		{name: "partition layout, unsigned image", cfg: layoutConfig("/boot/efi"), secureBoot: true, wantProbe: true, wantErr: true},
 		{name: "partition layout without ESP", cfg: layoutConfig("/boot"), secureBoot: true, signed: true, wantErr: true},
+		{name: "partition layout with an ext4 /boot/efi", cfg: ext4ESP, secureBoot: true, signed: true, wantErr: true},
+		{name: "partition layout from the image", cfg: imageLayout(), secureBoot: true, signed: true, wantErr: true},
+		{name: "partition layout from the image, off", cfg: imageLayout()},
 		{name: "partition layout, off", cfg: layoutConfig("/boot/efi")},
 		{name: "upgrade", cfg: abSecureBootConfig(true), secureBoot: true, wantReboot: true},
 		{name: "upgrade, off", cfg: abSecureBootConfig(true)},

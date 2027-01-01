@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/telekom/BOOTy/pkg/config"
 	"github.com/telekom/BOOTy/pkg/image"
@@ -58,8 +59,8 @@ var efiPartitionSize = image.EFIPartitionSize
 // through the firmware and needs a signed loader on the ESP of the host.
 func (o *Orchestrator) checkSecureBootLoader(ctx context.Context) error {
 	o.cfg.Provision.AB.FirmwareTrial = false // a standby run can reuse the config
-	layout := o.cfg.Provision.Disk.PartitionLayout
-	if !o.isABImageMode() && (layout == nil || o.encryptionEnabled()) {
+	d := o.cfg.Provision.Disk
+	if !o.isABImageMode() && (o.encryptionEnabled() || d.PartitionLayout == nil && d.PartitionLayoutImagePath == "") {
 		return nil // the image brings its own ESP, or encryption installs a UKI
 	}
 	on, err := o.assumeSecureBoot()
@@ -74,8 +75,8 @@ func (o *Orchestrator) checkSecureBootLoader(ctx context.Context) error {
 		return o.checkUpgradeESP(ctx)
 	}
 	o.signedLoaderRequired = true
-	if !o.isABImageMode() && layoutESP(layout) == -1 {
-		return &PermanentError{Err: fmt.Errorf("the partition layout has no partition for /boot/efi: %w", errNoSignedLoader)}
+	if err := o.checkLayoutESP(); err != nil {
+		return err
 	}
 	ok, err := hasSignedBootLoader(ctx, o.bestImageURL)
 	if err != nil {
@@ -87,6 +88,21 @@ func (o *Orchestrator) checkSecureBootLoader(ctx context.Context) error {
 	}
 	if !ok {
 		return &PermanentError{Err: fmt.Errorf("image %s: %w", image.RedactURL(o.bestImageURL), errNoSignedLoader)}
+	}
+	return nil
+}
+
+// checkLayoutESP refuses a PARTITION_LAYOUT that cannot take the ESP of the
+// image.
+func (o *Orchestrator) checkLayoutESP() error {
+	layout := o.cfg.Provision.Disk.PartitionLayout
+	switch {
+	case o.isABImageMode():
+		return nil
+	case layout == nil: // known only after the first write of the image
+		return &PermanentError{Err: fmt.Errorf("PARTITION_LAYOUT_IMAGE_PATH is not supported with Secure Boot: %w", errNoSignedLoader)}
+	case layoutESP(layout) == -1:
+		return &PermanentError{Err: fmt.Errorf("the partition layout has no vfat partition for /boot/efi: %w", errNoSignedLoader)}
 	}
 	return nil
 }
@@ -127,9 +143,11 @@ func (o *Orchestrator) checkESPSize(ctx context.Context) error {
 	return nil
 }
 
-// layoutESP returns the index of the /boot/efi partition, or -1.
+// layoutESP returns the index of the vfat partition for /boot/efi, or -1.
 func layoutESP(layout *config.PartitionLayout) int {
-	return slices.IndexFunc(layout.Partitions, func(p config.Partition) bool { return p.Mountpoint == "/boot/efi" })
+	return slices.IndexFunc(layout.Partitions, func(p config.Partition) bool {
+		return p.Mountpoint == "/boot/efi" && strings.EqualFold(strings.TrimSpace(p.Filesystem), "vfat")
+	})
 }
 
 // assumeSecureBoot reports whether Secure Boot is on. For an installation it
