@@ -16,8 +16,13 @@ import (
 	"time"
 )
 
+// abImageUUID is the UUID of the root file system in every image version, like
+// in images that were made from one base image.
+const abImageUUID = "9a3e62be-0000-4000-8000-000000000001"
+
 // createABBootImage returns a gzipped image whose GRUB menu names version.
-// The firmware boot of the test stops at that menu; no kernel starts.
+// The firmware boot of the test stops at that menu; no kernel starts. Like the
+// grub.cfg of a distribution, it finds its root by the file system UUID.
 func createABBootImage(t *testing.T, version int) string {
 	t.Helper()
 	raw := createChrootCapableTestDiskImage(t, 512)
@@ -27,10 +32,12 @@ func createABBootImage(t *testing.T, version int) string {
 	mnt := t.TempDir()
 	mountWithRetry(t, "mount image root", loop+"p2", mnt)
 	defer func() { _ = exec.CommandContext(context.Background(), "umount", mnt).Run() }()
-	writeFile(t, filepath.Join(mnt, "usr/sbin/update-grub"), fmt.Sprintf(`#!/bin/sh
-printf '%%s\n' 'set timeout=-1' "menuentry 'e2e image version %d.' {" ' true' '}' > /boot/grub/grub.cfg
-`, version))
+	writeFile(t, filepath.Join(mnt, "usr/sbin/update-grub"), "#!/bin/sh\n") // keeps the grub.cfg of the image
+	writeFile(t, filepath.Join(mnt, "boot/grub/grub.cfg"), "search --no-floppy --fs-uuid --set=root "+abImageUUID+"\nconfigfile /boot/grub/version.cfg\n")
+	writeFile(t, filepath.Join(mnt, "boot/grub/version.cfg"), fmt.Sprintf("set timeout=-1\nmenuentry 'e2e image version %d.' {\n true\n}\n", version))
 	run(t, "unmount image root", "umount", mnt)
+	run(t, "check image root", "e2fsck", "-f", "-y", loop+"p2")
+	run(t, "set the root file system UUID", "tune2fs", "-U", abImageUUID, loop+"p2")
 	return compressGzip(t, raw)
 }
 
@@ -109,6 +116,8 @@ func TestABFirmwareBootReturnsToActiveSlotVM(t *testing.T) {
 	disk := filepath.Join(dir, "disk.raw")
 	run(t, "create disk", "truncate", "-s", "2G", disk)
 	ovmfVars := filepath.Join(dir, "OVMF_VARS.fd")
+	blank := filepath.Join(dir, "blank.raw")
+	run(t, "create second disk", "truncate", "-s", "64M", blank)
 	copyFile(t, findOVMF("/usr/share/OVMF/OVMF_VARS_4M.fd", "/usr/share/OVMF/OVMF_VARS.fd"), ovmfVars)
 
 	booty := func(t *testing.T, version int, baseURL, activeSlot string) []string {
@@ -142,6 +151,7 @@ func TestABFirmwareBootReturnsToActiveSlotVM(t *testing.T) {
 			"-m", "512", "-nographic", "-no-reboot", "-net", "none",
 			"-drive", "if=pflash,format=raw,readonly=on,file=" + findOVMF("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd"),
 			"-drive", "if=pflash,format=raw,file=" + ovmfVars,
+			"-drive", "file=" + blank + ",format=raw,if=virtio", // GRUB numbers it first
 			"-drive", "file=" + disk + ",format=raw,if=virtio",
 		}, 3*time.Minute, "image version 1.", "image version 2.", "image version 3.", "grub>")
 		if !strings.Contains(out, fmt.Sprintf("e2e image version %d.", version)) {
