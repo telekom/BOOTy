@@ -563,7 +563,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `step made no progress within its budget, stopping the watchdog keepalive; the hardware resets the host`: `budget`, `code`, `idle`, `reset_within`, `step`
 
-### WARN (411 messages)
+### WARN (412 messages)
 
 #### WARN `.`
 
@@ -716,6 +716,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `failed to open device for wipe`: `device`, `error`
 - `failed to sync wipe`: `device`, `error`
 - `failed to unmount ramdisk`: `error`
+- `failed to unmount the EFI system partition of the image`: `error`, `mountpoint`
 - `failed to wipe partition table`: `device`, `error`
 - `failed to wipe the end of the device`: `device`, `error`
 - `hole punch failed, writing zeros from here on`: `error`
@@ -1590,7 +1591,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `sysext layer loaded`: `mode`, `name`, `path`
 - `sysext provisioning enabled with no layers`
 - `the firmware starts the active A/B slot`: `marker`
-- `the next firmware boot starts the new A/B slot once`: `marker`, `root`
+- `the next firmware boot starts the new A/B slot once`: `marker`
 - `update-grub not found in the target, skipping like the legacy CAPRF provisioner`
 - `using configured deprovision disk`: `device`
 - `using configured disk device`: `device`

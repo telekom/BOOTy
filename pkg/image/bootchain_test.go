@@ -4,8 +4,11 @@ package image
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -29,56 +32,67 @@ func (r *waitingReader) Read(b []byte) (int, error) {
 	return r.Reader.Read(b)
 }
 
+// fakeESPMount replaces the mount, which needs root, and returns the copy of
+// the partition.
+func fakeESPMount(t *testing.T) (esp *[]byte) {
+	t.Helper()
+	esp = new([]byte)
+	oldPath, oldTmpfs, oldESP := ramdiskPath, mountTmpfs, mountESPCopy
+	ramdiskPath = filepath.Join(t.TempDir(), "ramdisk")
+	mountTmpfs = func(string, string, string, uintptr, string) error { return nil }
+	mountESPCopy = func(_ context.Context, file, _ string) (func(), error) {
+		data, err := os.ReadFile(file)
+		*esp = data
+		return func() {}, err
+	}
+	t.Cleanup(func() { ramdiskPath, mountTmpfs, mountESPCopy = oldPath, oldTmpfs, oldESP })
+	return esp
+}
+
 // A slow download before the disk wipe must not trigger the watchdog.
-func TestHasSignedBootLoaderReportsProgress(t *testing.T) {
+func TestInspectBootPartitionReportsProgress(t *testing.T) {
+	fakeESPMount(t)
 	oldInterval := progressTickInterval
 	progressTickInterval = time.Millisecond
 	t.Cleanup(func() { progressTickInterval = oldInterval })
 	p := &progressCounter{}
 	watchdog.Activate(p)
 	t.Cleanup(func() { watchdog.Activate(nil) })
-	if _, err := hasSignedBootLoader(t.Context(), &waitingReader{Reader: bytes.NewReader(testGPTImage(t)), p: p}, []string{"ubuntu"}, []string{"shimx64.efi"}); err != nil {
+	if err := inspectBootPartition(t.Context(), &waitingReader{Reader: bytes.NewReader(testGPTImage(t)), p: p}, func(string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestHasSignedBootLoader(t *testing.T) {
-	loaders := []string{"shimx64.efi", "grubx64.efi"}
-	vendors := []string{"ubuntu", "debian"}
-	for name, tc := range map[string]struct {
-		entries []string
-		want    bool
-	}{
-		"complete":  {[]string{"UBUNTU     ", "SHIMX64 EFI", "GRUBX64 EFI"}, true},
-		"no vendor": {[]string{"FEDORA     ", "SHIMX64 EFI", "GRUBX64 EFI"}, false},
-		"no shim":   {[]string{"DEBIAN     ", "GRUBX64 EFI"}, false},
-		"deleted":   {[]string{"DEBIAN     ", "\xe5HIMX64 EFI", "GRUBX64 EFI"}, false},
-		"empty":     {nil, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			raw := testGPTImage(t)
-			parts, err := parseGPTPartitions(raw)
-			if err != nil {
-				t.Fatal(err)
-			}
-			esp, ok := selectSourceBootPartition(parts)
-			if !ok {
-				t.Fatal("no ESP in the test image")
-			}
-			for i, entry := range tc.entries {
-				copy(raw[esp.Start*gptSectorSize+int64(i*fatEntrySize):], entry)
-			}
-			got, err := hasSignedBootLoader(t.Context(), bytes.NewReader(raw), vendors, loaders)
-			if err != nil || got != tc.want {
-				t.Fatalf("hasSignedBootLoader = %v, %v; want %v", got, err, tc.want)
-			}
-		})
-	}
-	if got, err := hasSignedBootLoader(t.Context(), bytes.NewReader(make([]byte, 4096)), vendors, loaders); got || err != nil {
-		t.Fatalf("image without partitions = %v, %v", got, err)
-	}
+// TestInspectImageESP in test/e2e/linux does the same with a real mount.
+func TestInspectBootPartition(t *testing.T) {
+	got := fakeESPMount(t)
 	raw := testGPTImage(t)
-	if _, err := hasSignedBootLoader(t.Context(), bytes.NewReader(raw[:len(raw)/4]), vendors, loaders); err == nil {
+	parts, err := parseGPTPartitions(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, ok := selectSourceBootPartition(parts)
+	if !ok {
+		t.Fatal("no ESP in the test image")
+	}
+	esp := raw[part.Start*gptSectorSize:][:part.Size*gptSectorSize]
+	copy(esp[len(esp)-20:], "end of the partition")
+	want := errors.New("from inspect")
+	if err := inspectBootPartition(t.Context(), bytes.NewReader(raw), func(string) error { return want }); !errors.Is(err, want) {
+		t.Fatalf("err = %v, want the one of inspect", err)
+	}
+	if !bytes.Equal(*got, esp) {
+		t.Fatalf("the copy has %d bytes and differs from the partition with %d", len(*got), len(esp))
+	}
+	if _, err := os.Stat(ramdiskPath); !os.IsNotExist(err) {
+		t.Fatalf("the copy is still in RAM: %v", err)
+	}
+
+	fail := func(string) error { t.Error("inspect was called"); return nil }
+	if err := inspectBootPartition(t.Context(), bytes.NewReader(make([]byte, 4096)), fail); err != nil {
+		t.Fatalf("image without partitions: %v", err)
+	}
+	if err := inspectBootPartition(t.Context(), bytes.NewReader(raw[:len(raw)/4]), fail); err == nil {
 		t.Fatal("a truncated image must fail")
 	}
 }

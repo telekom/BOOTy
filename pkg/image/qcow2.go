@@ -145,9 +145,11 @@ func setupRamdisk() (stagingLimit, error) {
 	return limit, nil
 }
 
-// cleanupRamdisk unmounts and removes the tmpfs ramdisk.
+// cleanupRamdisk unmounts and removes the tmpfs ramdisk. The unmount is lazy:
+// losetup --detach returns before the kernel closes the file in it when
+// another program, such as udev, has the loop device open.
 func cleanupRamdisk() {
-	if err := syscall.Unmount(ramdiskPath, 0); err != nil {
+	if err := syscall.Unmount(ramdiskPath, syscall.MNT_DETACH); err != nil {
 		slog.Warn("failed to unmount ramdisk", "error", err)
 	}
 	_ = os.RemoveAll(ramdiskPath)

@@ -10,7 +10,8 @@ section: Behaviour changes in all modes
   UEFI host whose EFI variables it cannot read, for example with
   `EFI_BOOT_ENTRY_REQUIRED=false` and `efi=noruntime`, even if Secure Boot is
   off there. An A/B upgrade with Secure Boot on reboots
-  through the firmware into the new slot once instead of powering off. The slot
+  through the firmware into the new slot once instead of powering off. It fails
+  before any change when the ESP of the host has no signed loader. The slot
   selection is now also in `EFI/<vendor>/grub.cfg`, with Secure Boot on or off:
   a package update that runs `grub-install` can overwrite it, so hold shim and
   GRUB (#1036).

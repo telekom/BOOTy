@@ -8,94 +8,119 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"syscall"
 )
 
-// fatEntrySize is the size of a FAT directory entry; the first 11 bytes hold
-// the 8.3 name in upper case, padded with spaces.
-const fatEntrySize = 32
-
-// ErrQCOW2BootLoader is the refusal of HasSignedBootLoader for qcow2.
+// ErrQCOW2BootLoader is the refusal of InspectBootPartition for qcow2.
 var ErrQCOW2BootLoader = errors.New("cannot look for the boot loader in a qcow2 image, use a raw image (gzip, zstd or xz)")
 
-// HasSignedBootLoader reports whether the EFI system partition of the image
-// at url holds shim and GRUB of a distribution: a directory with one of the
-// vendor names, and both loaders (file names like shimx64.efi). It reads the
-// image up to the end of that partition and writes nothing, so it can run
-// before a disk wipe. It fails for qcow2, whose partitions are not in order.
-//
-// ponytail: it looks for directory entries, not for paths. The installation
-// checks the paths on the written partition again.
-func HasSignedBootLoader(ctx context.Context, url string, vendors []string, loaders ...string) (bool, error) {
+// InspectBootPartition calls inspect with the mounted EFI system partition of
+// the image at url, or not at all when the image has none. It reads the image
+// up to the end of that partition into a temporary copy in RAM and writes no
+// disk, so it can run before a disk wipe. It fails for qcow2, whose
+// partitions are not in order.
+func InspectBootPartition(ctx context.Context, url string, inspect func(dir string) error) error {
 	src, cleanup, format, err := openAndDecompress(ctx, url, nil)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer cleanup()
 	if format == FormatQCOW2 {
-		return false, ErrQCOW2BootLoader
+		return ErrQCOW2BootLoader
 	}
-	return hasSignedBootLoader(ctx, src, vendors, loaders)
+	return inspectBootPartition(ctx, src, inspect)
 }
 
-func hasSignedBootLoader(ctx context.Context, src io.Reader, vendors, loaders []string) (bool, error) {
+func inspectBootPartition(ctx context.Context, src io.Reader, inspect func(dir string) error) error {
 	// The partition can be gigabytes into the image: report watchdog progress.
 	counter := &WriteCounter{}
 	defer startProgressTicker(counter)()
 	src = io.TeeReader(src, counter)
 	prefix, err := readStreamPrefix(src, streamABPrefixBytes)
 	if err != nil {
-		return false, err
+		return err
 	}
 	parts, err := parseStreamPartitions(prefix)
 	if errors.Is(err, errNoPartitionTable) {
-		return false, nil
+		return nil
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	esp, ok := selectSourceBootPartition(parts)
 	if !ok {
-		return false, nil
+		return nil
 	}
 	src = io.MultiReader(bytes.NewReader(prefix), src)
 	if _, err := copyReader(ctx, io.Discard, io.LimitReader(src, esp.Start*gptSectorSize)); err != nil {
-		return false, fmt.Errorf("skipping to the EFI system partition of the image: %w", err)
+		return fmt.Errorf("skipping to the EFI system partition of the image: %w", err)
 	}
 
-	missing := make(map[string]bool, len(loaders))
-	for _, name := range loaders {
-		missing[fatShortName(name)] = true
+	limit, err := setupRamdisk()
+	if err != nil {
+		return fmt.Errorf("setting up ramdisk: %w", err)
 	}
-	isVendor := make(map[string]bool, len(vendors))
-	for _, name := range vendors {
-		isVendor[fatShortName(name)] = true
+	defer cleanupRamdisk()
+	file, dir := filepath.Join(ramdiskPath, "esp.img"), filepath.Join(ramdiskPath, "esp")
+	if err := copySparse(ctx, file, src, esp.Size*gptSectorSize); err != nil {
+		return limit.check(fmt.Errorf("reading the EFI system partition of the image: %w", err))
 	}
-	vendorFound := false
-	buf := make([]byte, 1<<20)
-	for left := esp.Size * gptSectorSize; left > 0; {
-		if err := ctx.Err(); err != nil {
-			return false, fmt.Errorf("reading the EFI system partition of the image: %w", err)
-		}
-		chunk := buf[:min(left, int64(len(buf)))]
-		if _, err := io.ReadFull(src, chunk); err != nil {
-			return false, fmt.Errorf("reading the EFI system partition of the image: %w", err)
-		}
-		left -= int64(len(chunk))
-		for entry := range len(chunk) / fatEntrySize {
-			name := string(chunk[entry*fatEntrySize:][:11])
-			delete(missing, name)
-			vendorFound = vendorFound || isVendor[name]
-		}
-		if vendorFound && len(missing) == 0 {
-			return true, nil
-		}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return fmt.Errorf("creating mountpoint: %w", err)
 	}
-	return false, nil
+	unmount, err := mountESPCopy(ctx, file, dir)
+	if err != nil {
+		return err
+	}
+	defer unmount()
+	return inspect(dir)
 }
 
-// fatShortName returns the 8.3 directory entry form of a short file name.
-func fatShortName(name string) string {
-	base, ext, _ := strings.Cut(strings.ToUpper(name), ".")
-	return fmt.Sprintf("%-8s%-3s", base, ext)
+// copySparse writes the next size bytes of src to the new file path. Zeros
+// stay holes, so a mostly empty partition needs little RAM.
+func copySparse(ctx context.Context, path string, src io.Reader, size int64) (err error) {
+	out, err := os.Create(path) //nolint:gosec // controlled ramdisk path
+	if err != nil {
+		return fmt.Errorf("creating %s: %w", path, err)
+	}
+	defer func() { err = errors.Join(err, out.Close()) }()
+	if err := out.Truncate(size); err != nil {
+		return fmt.Errorf("sizing %s: %w", path, err)
+	}
+	buf := make([]byte, 1<<20)
+	for off := int64(0); off < size; {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("copy canceled: %w", err)
+		}
+		chunk := buf[:min(size-off, int64(len(buf)))]
+		if _, err := io.ReadFull(src, chunk); err != nil {
+			return fmt.Errorf("read: %w", err)
+		}
+		if err := writeSparse(out, chunk, off); err != nil {
+			return err
+		}
+		off += int64(len(chunk))
+	}
+	return nil
+}
+
+// mountESPCopy mounts the FAT file system in file read-only. Tests replace it.
+var mountESPCopy = func(ctx context.Context, file, dir string) (unmount func(), err error) {
+	dev, err := setupLoopDevice(ctx, file)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Mount(dev, dir, "vfat", syscall.MS_RDONLY, ""); err != nil {
+		teardownLoopDevice(ctx, dev)
+		return nil, fmt.Errorf("mounting the EFI system partition of the image: %w", err)
+	}
+	return func() {
+		if err := syscall.Unmount(dir, 0); err != nil {
+			slog.Warn("failed to unmount the EFI system partition of the image", "mountpoint", dir, "error", err)
+		}
+		teardownLoopDevice(context.WithoutCancel(ctx), dev)
+	}, nil
 }

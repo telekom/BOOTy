@@ -31,15 +31,22 @@ const (
 var errNoSignedLoader = errors.New("no signed boot loader for Secure Boot: an A/B installation needs " +
 	"the shim and GRUB of Ubuntu or Debian (EFI/<vendor>/shim*.efi and grub*.efi) on the EFI system partition")
 
-// hasSignedBootLoader is replaced by tests.
-var hasSignedBootLoader = image.HasSignedBootLoader
+// hasSignedBootLoader reports whether the EFI system partition of the image
+// has the shim and GRUB of a distribution. Tests replace it.
+var hasSignedBootLoader = func(ctx context.Context, url string) (bool, error) {
+	vendor := ""
+	err := image.InspectBootPartition(ctx, url, func(esp string) (err error) {
+		vendor, err = signedLoaderVendor(esp, "", runtime.GOARCH)
+		return err
+	})
+	return vendor != "", err //nolint:wrapcheck // the caller names the step
+}
 
 // checkABSecureBoot runs before the first destructive step. The firmware
 // refuses BOOTy's own removable loader with Secure Boot on, so a new A/B
 // installation needs an image with a signed one. An upgrade cannot kexec
 // into every kernel under lockdown, so it starts the new slot through the
-// firmware; its ESP is checked before the slot is written
-// (requireABSecureBootUpgrade).
+// firmware and needs a signed loader on the ESP of the host.
 func (o *Orchestrator) checkABSecureBoot(ctx context.Context) error {
 	o.cfg.Provision.AB.FirmwareTrial = false // a standby run can reuse the config
 	if !o.isABImageMode() {
@@ -61,14 +68,10 @@ func (o *Orchestrator) checkABSecureBoot(ctx context.Context) error {
 	}
 	if o.cfg.Provision.AB.PreserveExisting {
 		o.cfg.Provision.AB.FirmwareTrial = true
-		return nil
+		return o.checkUpgradeESP(ctx)
 	}
 	o.signedLoaderRequired = true
-	shim, grub, err := efiLoaderNames(runtime.GOARCH)
-	if err != nil {
-		return err
-	}
-	ok, err := hasSignedBootLoader(ctx, o.bestImageURL, managedEFIVendors[:], shim, grub)
+	ok, err := hasSignedBootLoader(ctx, o.bestImageURL)
 	if err != nil {
 		err = classifyImageStreamError(o.bestImageURL, err)
 		if errors.Is(err, image.ErrQCOW2BootLoader) {
@@ -90,6 +93,35 @@ func efiVarsMissing() bool {
 	}
 	entries, _ := os.ReadDir(efiVarsPath)
 	return len(entries) == 0
+}
+
+// checkUpgradeESP checks the ESP of the host before stop-raid, which can
+// clear RAID superblocks. The later steps find the disk again. It also
+// disables the trial: a resumed run changes the new slot again after
+// stage-ab-trial, and until that step runs again no boot may start the slot.
+func (o *Orchestrator) checkUpgradeESP(ctx context.Context) error {
+	// The generated layout names the disk, and detect-disk would take it as
+	// the configured one.
+	layout := o.cfg.Provision.Disk.PartitionLayout
+	defer func() { o.cfg.Provision.Disk.PartitionLayout = layout }()
+	if err := o.detectDisk(ctx); err != nil {
+		return err
+	}
+	if err := o.ensureABPartitionLayout(); err != nil {
+		return err
+	}
+	if err := o.parsePartitionsFromLayout(ctx); err != nil {
+		return err
+	}
+	if err := o.requireABSecureBootUpgrade(ctx); err != nil {
+		return err
+	}
+	return o.withWritablePartition(ctx, o.bootPartition, func(esp string) error {
+		if _, err := os.Stat(filepath.Join(esp, abTrialEnv)); os.IsNotExist(err) {
+			return nil
+		}
+		return writeABTrialFlag(esp, "0")
+	})
 }
 
 // requireABSecureBootUpgrade fails before an upgrade changes the host when
@@ -135,15 +167,27 @@ func (o *Orchestrator) installActiveSlotLoader(ctx context.Context) error {
 	})
 }
 
+// stageABTrial runs after teardown-chroot: GRUB does not replay a journal, so
+// the new slot must be unmounted before the flag is set.
 func (o *Orchestrator) stageABTrial(ctx context.Context) error {
 	if !o.cfg.Provision.AB.FirmwareTrial {
 		return nil
 	}
-	marker, err := o.activeSlotMarker(ctx)
+	activeMarker, err := o.activeSlotMarker(ctx)
 	if err != nil {
 		return err
 	}
-	return o.config.StageABTrial(o.rootPartition, marker)
+	trialMarker := ""
+	err = o.withWritablePartition(ctx, o.rootPartition, func(root string) (err error) {
+		trialMarker, err = writeGRUBMarker(root, o.rootPartition)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return o.withWritablePartition(ctx, o.bootPartition, func(esp string) error {
+		return writeABTrial(esp, activeMarker, trialMarker)
+	})
 }
 
 // requireInstalledSignedLoader repeats the check of checkABSecureBoot on the
@@ -159,42 +203,38 @@ func (o *Orchestrator) requireInstalledSignedLoader() error {
 	return err
 }
 
-// StageABTrial prepares the firmware boot after an upgrade: GRUB starts the
+// writeABTrial prepares the firmware boot after an upgrade: GRUB starts the
 // new slot once and the active slot, found by activeMarker, on every later
 // boot. That is what the firmware does after an upgrade that used kexec.
-func (c *Configurator) StageABTrial(rootDev, activeMarker string) error {
-	vendor, err := signedLoaderVendor(c.rootDir, targetESP, runtime.GOARCH)
+func writeABTrial(esp, activeMarker, trialMarker string) error {
+	vendor, err := signedLoaderVendor(esp, "", runtime.GOARCH)
 	if err != nil {
 		return err
 	}
 	if vendor == "" {
 		return errNoSignedLoader
 	}
-	trialMarker, err := c.writeGRUBMarker(rootDev)
-	if err != nil {
-		return err
-	}
 	// The flag is set last: when a write before it fails, each configuration
 	// starts the active slot.
-	if err := c.writeABTrialFlag("0"); err != nil {
+	if err := writeABTrialFlag(esp, "0"); err != nil {
 		return err
 	}
 	for _, dir := range []string{vendor, "BOOT"} {
-		cfg := filepath.Join(c.rootDir, targetESP, "EFI", dir, "grub.cfg")
+		cfg := filepath.Join(esp, "EFI", dir, "grub.cfg")
 		if err := writeESPFile(cfg, []byte(abTrialConfig(activeMarker, trialMarker))); err != nil {
 			return fmt.Errorf("writing the GRUB configuration of the A/B trial: %w", err)
 		}
 	}
-	if err := c.writeABTrialFlag("1"); err != nil {
+	if err := writeABTrialFlag(esp, "1"); err != nil {
 		return err
 	}
-	slog.Info("the next firmware boot starts the new A/B slot once", "root", rootDev, "marker", trialMarker)
+	slog.Info("the next firmware boot starts the new A/B slot once", "marker", trialMarker)
 	return nil
 }
 
-func (c *Configurator) writeABTrialFlag(value string) error {
+func writeABTrialFlag(esp, value string) error {
 	env := append([]byte("# GRUB Environment Block\nbooty_trial="+value+"\n"), bytes.Repeat([]byte("#"), grubEnvSize)...)[:grubEnvSize]
-	if err := writeESPFile(filepath.Join(c.rootDir, targetESP, abTrialEnv), env); err != nil {
+	if err := writeESPFile(filepath.Join(esp, abTrialEnv), env); err != nil {
 		return fmt.Errorf("writing the A/B trial flag: %w", err)
 	}
 	return nil

@@ -372,5 +372,8 @@ func mokHelperEntries(out string) []string {
 }
 
 func (o *Orchestrator) secureBootEnabled() (bool, error) {
+	if inContainer() {
+		return false, nil // the variables are those of the container host
+	}
 	return efi.NewEFIVarReader(reportEFIVarsDir).IsSecureBootEnabled()
 }

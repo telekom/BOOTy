@@ -786,7 +786,7 @@ func (c *Configurator) installBundledEFIFallbackLoader(rootDev string) error {
 	if _, err := os.Stat(targetGrub); err != nil {
 		return fmt.Errorf("target GRUB config %s is required for EFI fallback handoff: %w", targetGrub, err)
 	}
-	marker, err := c.writeGRUBMarker(rootDev)
+	marker, err := writeGRUBMarker(c.rootDir, rootDev)
 	if err != nil {
 		return err
 	}
@@ -813,14 +813,14 @@ func (c *Configurator) installBundledEFIFallbackLoader(rootDev string) error {
 
 // writeGRUBMarker writes a file with a unique name into the target root and
 // returns its path there. GRUB finds the slot by it.
-func (c *Configurator) writeGRUBMarker(rootDev string) (string, error) {
+func writeGRUBMarker(root, rootDev string) (string, error) {
 	handoffID, err := newEFIFallbackHandoffID()
 	if err != nil {
 		return "", fmt.Errorf("creating EFI fallback handoff id: %w", err)
 	}
 	marker := grubMarkerPrefix + handoffID
-	markerPath := filepath.Join(c.rootDir, marker)
-	if err := ensureTargetParentWithinRoot(c.rootDir, filepath.Dir(markerPath)); err != nil {
+	markerPath := filepath.Join(root, marker)
+	if err := ensureTargetParentWithinRoot(root, filepath.Dir(markerPath)); err != nil {
 		return "", fmt.Errorf("EFI fallback marker directory: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(markerPath), 0o755); err != nil {

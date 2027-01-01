@@ -5384,8 +5384,8 @@ func TestNoHostWriterRunsAfterCopyMachineFiles(t *testing.T) {
 		"enroll-module-signing-key": true,
 		// Writes the GRUB marker of the slot (ensureTargetParentWithinRoot,
 		// atomic rename) and two files on the FAT ESP.
-		"stage-ab-trial":  true,
 		"teardown-chroot": true,
+		"stage-ab-trial":  true,
 		// Closes the unmounted LUKS2 mapping; writes nothing into the root.
 		"close-encrypted-disk": true,
 		"report-success":       true,

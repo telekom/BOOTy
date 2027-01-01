@@ -119,27 +119,28 @@ them as the removable loader, with Secure Boot on or off. BOOTy removes
 image without them gets the GRUB of the BOOTy ramdisk, which has no signature
 and boots only with Secure Boot off.
 
-With Secure Boot on, or with `SECUREBOOT_REENABLE=true`, BOOTy reads the ESP of
-the image before it changes the host. The run fails with `BOOTY-EFI-014` when
-the image has no signed loader. A qcow2 image fails too, because BOOTy cannot
-read its ESP before the wipe: use a raw image, compressed or not. A plain root
-file system image has no ESP and fails. If BOOTy cannot read the EFI variables
+With Secure Boot on, or with `SECUREBOOT_REENABLE=true`, BOOTy copies the ESP of
+the image into RAM and looks for the loaders before it changes the host. The run
+fails with `BOOTY-EFI-014` when the image has no signed loader. A qcow2 image
+fails too, because BOOTy cannot read its ESP before the wipe: use a raw image,
+compressed or not. A plain root file system image has no ESP and fails. If BOOTy cannot read the EFI variables
 on a UEFI host, it checks the image as if Secure Boot were on.
 
 An upgrade with Secure Boot on does not use kexec, because the kernel of the
-BOOTy ISO refuses, for example, Ubuntu kernels under lockdown. Before it writes
-the slot, BOOTy checks that the ESP has a signed loader, and makes the ESP start
-only the active slot
-([Preserve-Existing Upgrades](#preserve-existing-upgrades)). An ESP with the
+BOOTy ISO refuses, for example, Ubuntu kernels under lockdown. Before BOOTy stops
+RAID arrays or changes boot entries, it checks that the ESP of the host has a
+signed loader. Before it writes the slot, it makes the ESP start only the active
+slot ([Preserve-Existing Upgrades](#preserve-existing-upgrades)). An ESP with the
 unsigned loader of an earlier BOOTy then gets the signed one from its
 `EFI/<vendor>` directory. BOOTy does not write a shim or GRUB that is already
 there.
 
-As its last change, directly before it unmounts the new slot, BOOTy sets a flag
-in `EFI/BOOT/booty-ab.env`. Then it reboots. GRUB clears the flag and starts the
+As its last change, after it unmounted the new slot, BOOTy sets a flag in
+`EFI/BOOT/booty-ab.env`. Then it reboots. GRUB clears the flag and starts the
 new slot. If it cannot clear the flag, it starts the active slot. Every later
 boot starts the active slot, like after an upgrade with kexec. When a step fails
-before the flag is set, no boot starts the new slot.
+before the flag is set, no boot starts the new slot. A resumed run
+(`BOOTY_RESUME`) clears the flag first and sets it again at the end.
 
 Limits:
 
@@ -152,8 +153,7 @@ Limits:
   is already cleared, so the next reset starts the active slot. A new
   installation with such a kernel does not boot.
 - BOOTy checks that the loaders exist, not their signatures and not the one of
-  the kernel. In the image it looks for the file names anywhere on the ESP; an
-  image with them in another directory fails after the wipe.
+  the kernel.
 - `PARTITION_LAYOUT` installations outside A/B mode still get the unsigned
   loader.
 

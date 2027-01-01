@@ -467,7 +467,7 @@ func TestEncryptionStepsOnlyWhenEnabled(t *testing.T) {
 		t.Fatalf("%d steps with encryption, %d without", len(on), len(off))
 	}
 	joined := strings.Join(on, ",")
-	for _, pair := range []string{"prepare-disk-encryption,configure-grub", "teardown-chroot,close-encrypted-disk,report-success"} {
+	for _, pair := range []string{"prepare-disk-encryption,configure-grub", "teardown-chroot,close-encrypted-disk,stage-ab-trial"} {
 		if !strings.Contains(joined, pair) {
 			t.Errorf("steps lack %s", pair)
 		}

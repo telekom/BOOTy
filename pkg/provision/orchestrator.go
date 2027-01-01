@@ -244,10 +244,10 @@ func (o *Orchestrator) provisionSteps() []Step {
 		// later, the helper still enrolls the certificate of this run; its
 		// key is gone and a reprovisioning replaces it.
 		{"enroll-module-signing-key", o.enrollModuleSigningKey},
-		// Directly before the unmount: until then the firmware starts the
-		// active slot, also when a step fails.
-		{"stage-ab-trial", o.stageABTrial},
 		{"teardown-chroot", o.teardownChroot},
+		// The last change: until then the firmware starts the active slot,
+		// also when a step or the unmount fails.
+		{"stage-ab-trial", o.stageABTrial},
 		{"report-success", o.reportSuccess},
 	}
 	if o.encryptionEnabled() {
@@ -324,7 +324,9 @@ func resumeStateSteps() map[string]struct{} {
 		// The report lives in memory until report-success logs it; the
 		// file is not written again (see reportWritten).
 		"write-provision-report": {},
-		"teardown-chroot":        {},
+		// check-secureboot-loader disables the trial of the new slot.
+		"stage-ab-trial":  {},
+		"teardown-chroot": {},
 		// The per-host key and its certificate exist only in memory, and
 		// enroll-module-signing-key enrolls only the certificate of this run.
 		// Signing again replaces the earlier signatures and certificate, so

@@ -26,9 +26,20 @@ func withSecureBoot(t *testing.T, on bool) {
 	if err := os.WriteFile(filepath.Join(dir, "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"), value, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	old := reportEFIVarsDir
-	reportEFIVarsDir = dir
-	t.Cleanup(func() { reportEFIVarsDir = old })
+	old, oldMarkers := reportEFIVarsDir, containerMarkers
+	reportEFIVarsDir, containerMarkers = dir, nil
+	t.Cleanup(func() { reportEFIVarsDir, containerMarkers = old, oldMarkers })
+}
+
+// newUpgrade returns an upgrade of /dev/sda with esp as its EFI system
+// partition. detect-disk takes the device of the layout as it is.
+func newUpgrade(t *testing.T, cfg *config.MachineConfig, esp string) *Orchestrator {
+	t.Helper()
+	cfg.Provision.Disk.PartitionLayout = &config.PartitionLayout{Device: "/dev/sda"}
+	fakeMounts(t, map[string]string{"/dev/sda1": esp})
+	o := newTestOrchestrator(t, cfg, &mockProvider{})
+	o.disksSettled = true
+	return o
 }
 
 // writeVendorESP writes the loaders of an Ubuntu ESP and returns their names.
@@ -86,13 +97,18 @@ func TestCheckABSecureBoot(t *testing.T) {
 			withSecureBoot(t, tc.secureBoot)
 			probed := false
 			old := hasSignedBootLoader
-			hasSignedBootLoader = func(context.Context, string, []string, ...string) (bool, error) {
+			hasSignedBootLoader = func(context.Context, string) (bool, error) {
 				probed = true
 				return tc.signed, nil
 			}
 			t.Cleanup(func() { hasSignedBootLoader = old })
 			tc.cfg.Provision.SecureBoot.ReEnable = tc.reEnable
 			o := newTestOrchestrator(t, tc.cfg, &mockProvider{})
+			if tc.wantReboot {
+				esp := t.TempDir()
+				writeVendorESP(t, esp)
+				o = newUpgrade(t, tc.cfg, esp)
+			}
 			err := o.checkABSecureBoot(context.Background())
 			if errors.Is(err, errNoSignedLoader) != tc.wantErr || (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, want refusal %v", err, tc.wantErr)
@@ -104,6 +120,59 @@ func TestCheckABSecureBoot(t *testing.T) {
 				t.Fatalf("probed %v, firmware trial %v", probed, tc.cfg.Provision.AB.FirmwareTrial)
 			}
 		})
+	}
+}
+
+// An upgrade that the firmware could not start must fail before stop-raid.
+func TestCheckABSecureBootUpgradeESP(t *testing.T) {
+	withSecureBoot(t, true)
+	cfg, esp := abSecureBootConfig(true), t.TempDir()
+	o := newUpgrade(t, cfg, esp)
+	layout := cfg.Provision.Disk.PartitionLayout
+	if err := o.checkABSecureBoot(context.Background()); !isPermanent(err) || codeFor("check-secureboot-loader", err) != codeNoSignedLoader {
+		t.Fatalf("ESP without a signed loader: %v", err)
+	}
+
+	writeVendorESP(t, esp)
+	if err := o.checkABSecureBoot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(esp, abTrialEnv)); !os.IsNotExist(err) {
+		t.Fatalf("the check created the trial flag: %v", err)
+	}
+	if cfg.Provision.Disk.PartitionLayout != layout {
+		t.Fatal("the check changed the partition layout that detect-disk reads")
+	}
+}
+
+// A run that is resumed after stage-ab-trial changes the new slot again.
+func TestResumeDisablesABTrialUntilTheEnd(t *testing.T) {
+	withSecureBoot(t, true)
+	esp := t.TempDir()
+	writeVendorESP(t, esp)
+	writeFile(t, filepath.Join(esp, abTrialEnv), "booty_trial=1\n")
+	if err := newUpgrade(t, abSecureBootConfig(true), esp).checkABSecureBoot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if env, err := os.ReadFile(filepath.Join(esp, abTrialEnv)); err != nil || !strings.Contains(string(env), "booty_trial=0\n") {
+		t.Fatalf("flag = %q, %v", env, err)
+	}
+	for _, step := range []string{"check-secureboot-loader", "stage-ab-trial"} {
+		if _, ok := resumeStateSteps()[step]; !ok {
+			t.Errorf("%s does not run again", step)
+		}
+	}
+}
+
+// In a container the EFI variables are those of the container host.
+func TestCheckABSecureBootInContainer(t *testing.T) {
+	withSecureBoot(t, true)
+	marker := filepath.Join(t.TempDir(), ".dockerenv")
+	writeFile(t, marker, "")
+	containerMarkers = []string{marker}
+	cfg := abSecureBootConfig(true)
+	if err := newTestOrchestrator(t, cfg, &mockProvider{}).checkABSecureBoot(context.Background()); err != nil || cfg.Provision.AB.FirmwareTrial {
+		t.Fatalf("err = %v, firmware trial %v", err, cfg.Provision.AB.FirmwareTrial)
 	}
 }
 
@@ -122,7 +191,7 @@ func TestCheckSecureBootLoaderRetries(t *testing.T) {
 		{nil, 1},
 	} {
 		attempts := 0
-		hasSignedBootLoader = func(context.Context, string, []string, ...string) (bool, error) {
+		hasSignedBootLoader = func(context.Context, string) (bool, error) {
 			attempts++
 			return false, tc.err
 		}
@@ -174,8 +243,8 @@ func TestABUpgradeWithSecureBoot(t *testing.T) {
 	cfg.Provision.AB.FirmwareTrial = true
 	o, cmd := newTestOrchestratorWithCommander(t, cfg, &mockProvider{})
 	o.targetDisk, o.bootPartition, o.rootPartition = "/dev/sda", "/dev/sda1", "/dev/sda3"
-	esp, active := t.TempDir(), t.TempDir()
-	fakeMounts(t, map[string]string{"/dev/sda1": esp, "/dev/sda2": active})
+	esp, active, slot := t.TempDir(), t.TempDir(), t.TempDir()
+	fakeMounts(t, map[string]string{"/dev/sda1": esp, "/dev/sda2": active, "/dev/sda3": slot})
 	if err := o.requireABSecureBootUpgrade(context.Background()); !errors.Is(err, errNoSignedLoader) || !isPermanent(err) {
 		t.Fatalf("ESP without signed loader: %v", err)
 	}
@@ -205,26 +274,20 @@ func TestABUpgradeWithSecureBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireESPFile(t, esp, "EFI/ubuntu/grub.cfg", activeOnly)
-	if err := os.Remove(target); err != nil {
-		t.Fatal(err)
-	}
 
-	if err := os.Rename(esp, target); err != nil {
-		t.Fatal(err)
-	}
 	if err := o.stageABTrial(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	env, err := os.ReadFile(filepath.Join(target, abTrialEnv))
+	env, err := os.ReadFile(filepath.Join(esp, abTrialEnv))
 	if err != nil || len(env) != grubEnvSize || !strings.HasPrefix(string(env), "# GRUB Environment Block\nbooty_trial=1\n###") {
 		t.Fatalf("environment block (%d bytes) = %q, %v", len(env), env, err)
 	}
-	markers, err := filepath.Glob(filepath.Join(o.config.rootDir, grubMarkerPrefix+"*"))
+	markers, err := filepath.Glob(filepath.Join(slot, grubMarkerPrefix+"*"))
 	if err != nil || len(markers) != 1 {
 		t.Fatalf("markers of the new slot = %v, %v", markers, err)
 	}
 	for _, dir := range []string{"ubuntu", "BOOT"} {
-		requireESPFile(t, target, "EFI/"+dir+"/grub.cfg", abTrialConfig(grubMarkerPrefix+"00ff", "/etc/booty/"+filepath.Base(markers[0])))
+		requireESPFile(t, esp, "EFI/"+dir+"/grub.cfg", abTrialConfig(grubMarkerPrefix+"00ff", "/etc/booty/"+filepath.Base(markers[0])))
 	}
 	if hasCommandName(cmd.calls, "chroot") {
 		t.Fatal("the upgrade ran grub-install")
@@ -234,13 +297,11 @@ func TestABUpgradeWithSecureBoot(t *testing.T) {
 // The signed GRUB of some releases reads EFI/ubuntu/grub.cfg, which is written
 // first. When the next write fails, it must not start the new slot.
 func TestStageABTrialFailureLeavesFlagOff(t *testing.T) {
-	c := NewConfigurator(nil)
-	c.rootDir = t.TempDir()
-	esp := filepath.Join(c.rootDir, targetESP)
+	esp := t.TempDir()
 	writeVendorESP(t, esp)
 	writeFile(t, filepath.Join(esp, abTrialEnv), "booty_trial=1\n") // of an earlier trial
 	mustMkdir(t, filepath.Join(esp, "EFI/BOOT/grub.cfg"), 0o755)
-	if err := c.StageABTrial("/dev/sda3", grubMarkerPrefix+"aa"); err == nil {
+	if err := writeABTrial(esp, grubMarkerPrefix+"aa", grubMarkerPrefix+"bb"); err == nil {
 		t.Fatal("no error for a grub.cfg that cannot be written")
 	}
 	if env, err := os.ReadFile(filepath.Join(esp, abTrialEnv)); err != nil || strings.Contains(string(env), "booty_trial=1") {
@@ -248,12 +309,13 @@ func TestStageABTrialFailureLeavesFlagOff(t *testing.T) {
 	}
 }
 
-// Nothing may run between the flag and the unmount: a step that fails there
-// would leave a host that starts an unfinished slot.
+// The flag is the last change. A step that fails after it, or a slot that is
+// still mounted, would leave a host that starts an unfinished slot.
 func TestStageABTrialRunsLast(t *testing.T) {
 	steps := newTestOrchestrator(t, &config.MachineConfig{}, &mockProvider{}).provisionSteps()
-	if stage := requireStepIndex(t, steps, "stage-ab-trial"); steps[stage+1].Name != "teardown-chroot" {
-		t.Fatalf("stage-ab-trial is followed by %s", steps[stage+1].Name)
+	stage := requireStepIndex(t, steps, "stage-ab-trial")
+	if before, after := steps[stage-1].Name, steps[stage+1].Name; before != "teardown-chroot" || after != "report-success" {
+		t.Fatalf("stage-ab-trial runs between %s and %s", before, after)
 	}
 }
 
@@ -290,7 +352,7 @@ func TestCheckABSecureBootWithoutEFIVars(t *testing.T) {
 	oldDir, oldMarkers, oldProbe := reportEFIVarsDir, containerMarkers, hasSignedBootLoader
 	reportEFIVarsDir, containerMarkers = filepath.Join(firmware, "efivars"), nil
 	var probeErr error
-	hasSignedBootLoader = func(context.Context, string, []string, ...string) (bool, error) { return false, probeErr }
+	hasSignedBootLoader = func(context.Context, string) (bool, error) { return false, probeErr }
 	t.Cleanup(func() { reportEFIVarsDir, containerMarkers, hasSignedBootLoader = oldDir, oldMarkers, oldProbe })
 
 	check := func(preserve bool) error {

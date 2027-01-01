@@ -174,7 +174,20 @@ func (m *modSignVM) installAB(phase, gzImage string, vars map[string]string) str
 	return out
 }
 
+// requireSlot checks a boot through the firmware, where GRUB names the kernel
+// on the command line.
 func requireSlot(t *testing.T, report, secureBoot, slot, version string) {
+	t.Helper()
+	requireRunningSlot(t, report, secureBoot, slot, version)
+	kernel, _, _ := strings.Cut(strings.SplitN(report+"BOOT_IMAGE=", "BOOT_IMAGE=", 2)[1], " ")
+	if !strings.Contains(kernel, "vmlinuz") || strings.HasSuffix(kernel, abKernelSuffix) != (version == "2") {
+		t.Fatalf("slot %s with version %s runs the kernel %q", slot, version, kernel)
+	}
+}
+
+// requireRunningSlot is requireSlot without the kernel name, which a kexec
+// does not pass on.
+func requireRunningSlot(t *testing.T, report, secureBoot, slot, version string) {
 	t.Helper()
 	requireLine(t, report, "SECUREBOOT="+secureBoot)
 	if secureBoot == "1" && !strings.Contains(report, "[integrity]") {
@@ -182,11 +195,6 @@ func requireSlot(t *testing.T, report, secureBoot, slot, version string) {
 	}
 	requireLine(t, report, "SLOT=BOOTY-ROOT-"+slot)
 	requireLine(t, report, "VERSION="+version)
-	if _, args, ok := strings.Cut(report, "BOOT_IMAGE="); ok {
-		if kernel := strings.Fields(args)[0]; strings.HasSuffix(kernel, abKernelSuffix) != (version == "2") {
-			t.Fatalf("slot %s with version %s runs the kernel %s", slot, version, kernel)
-		}
-	}
 }
 
 // failAB runs an upgrade that fails after BOOTy wrote the target slot.
@@ -240,7 +248,7 @@ func TestABSecureBootVM(t *testing.T) {
 	m.failAB("failed upgrade with secure boot off", v1, upgradeFrom("b"))
 	requireSlot(t, m.check("firmware boot after the failed upgrade with secure boot off"), "0", "B", "2")
 	out = m.installAB("upgrade with secure boot off", v1, upgradeFrom("b"))
-	requireSlot(t, modCheckReport(t, "kexec into the new slot", []byte(out)), "0", "A", "1")
+	requireRunningSlot(t, modCheckReport(t, "kexec into the new slot", []byte(out)), "0", "A", "1")
 	requireSlot(t, m.check("return with secure boot off"), "0", "B", "2")
 
 	// Slot a, written with kexec, has no marker. It becomes the active slot.
