@@ -23,7 +23,7 @@ const abImageUUID = "9a3e62be-0000-4000-8000-000000000001"
 // createABBootImage returns a gzipped image whose GRUB menu names version.
 // The firmware boot of the test stops at that menu; no kernel starts. Like the
 // grub.cfg of a distribution, it finds its root by the file system UUID.
-func createABBootImage(t *testing.T, version int) string {
+func createABBootImage(t *testing.T, version int, features ...string) string {
 	t.Helper()
 	raw := createChrootCapableTestDiskImage(t, 512)
 	loop := strings.TrimSpace(string(runOutput(t, "attach image", "losetup", "--find", "--show", "--partscan", raw)))
@@ -38,6 +38,9 @@ func createABBootImage(t *testing.T, version int) string {
 	run(t, "unmount image root", "umount", mnt)
 	run(t, "check image root", "e2fsck", "-f", "-y", loop+"p2")
 	run(t, "set the root file system UUID", "tune2fs", "-U", abImageUUID, loop+"p2")
+	for _, feature := range features {
+		run(t, "set file system feature "+feature, "tune2fs", "-O", feature, loop+"p2")
+	}
 	return compressGzip(t, raw)
 }
 
@@ -207,6 +210,16 @@ func TestABFirmwareBootReturnsToActiveSlotVM(t *testing.T) {
 		withDiskPartition(t, disk, dir, "vfat", func(esp string) { writeFile(t, filepath.Join(esp, espConfig), "") })
 		write(t, 3, "a")
 		firmwareBoot(t, "after the update that repairs the ESP", 1)
+	})
+	// tune2fs does not change the UUID of a file system with stable_inodes.
+	// Slot b then has the UUID of the active slot a.
+	from("update whose UUID cannot change", func(t *testing.T) {
+		out := runQEMUCutAt(t, "update that must fail",
+			booty(t, 3, startImageServer(t, createABBootImage(t, 3, "stable_inodes")), "a"), 7*time.Minute, "stable_inodes", "step=report-success")
+		firmwareBoot(t, "after the failed update", 1)
+		if !strings.Contains(out, "stable_inodes") || strings.Contains(out, "step=check-filesystem") {
+			t.Errorf("the update did not fail in stream-image, output:\n%s", readableSerial([]byte(out)))
+		}
 	})
 	from("power cut", func(t *testing.T) {
 		runQEMUCutAt(t, "power cut during the update of slot a",
