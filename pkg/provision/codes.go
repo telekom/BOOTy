@@ -108,6 +108,9 @@ var failureCodes = []FailureCode{
 
 	{"BOOTY-EFI-001", ClassEnvironment, "mount-efivarfs", "Mounting efivarfs failed."},
 	{"BOOTY-EFI-002", ClassEnvironment, AnyStep, "EFI variables unavailable."},
+	{"BOOTY-EFI-014", ClassPermanent, AnyStep, "Secure Boot is on, and the image for a new A/B installation (also a qcow2 image, which cannot be checked) or the ESP of an A/B upgrade has no signed boot loader. Found before the disk changes."},
+	{"BOOTY-EFI-015", ClassEnvironment, "check-secureboot-loader", "Reading the Secure Boot state, or the image to look for a signed boot loader before the disk wipe, failed. The disk is unchanged."},
+	{"BOOTY-EFI-016", ClassHardware, "stage-ab-trial", "Preparing the firmware boot of the new A/B slot failed. The firmware starts the active slot."},
 	{"BOOTY-EFI-003", ClassHardware, "remove-efi-entries", "Removing EFI boot entries failed."},
 	{"BOOTY-EFI-004", ClassHardware, "remove-all-efi-entries", "Removing all EFI boot entries failed."},
 	{"BOOTY-EFI-005", ClassConfig, "install-esp-sync", "Installing ESP sync failed."},
@@ -158,6 +161,7 @@ const (
 	codeDiskInUse        = "BOOTY-DSK-010"
 	codeAmbiguousRoot    = "BOOTY-DSK-012"
 	codeEFIVars          = "BOOTY-EFI-002"
+	codeNoSignedLoader   = "BOOTY-EFI-014"
 	codeVerifyReboot     = "BOOTY-HW-006"
 	// CodeStalled is watchdog.CodeStalled (main_watchdog_test.go checks it).
 	CodeStalled = "BOOTY-WDT-001"
@@ -187,6 +191,8 @@ var sentinelCodes = []struct {
 	{disk.ErrInUseCheck, codeDiskInUse},
 	{disk.ErrAmbiguousRootPartition, codeAmbiguousRoot},
 	{ErrEFIVarsUnavailable, codeEFIVars},
+	{errNoSignedLoader, codeNoSignedLoader},
+	{image.ErrQCOW2BootLoader, codeNoSignedLoader},
 	{ErrVerifyRebootUnsupported, codeVerifyReboot},
 	{timesync.ErrNoTime, CodeNoTime},
 	{timesync.ErrClockSkew, CodeCertTime},

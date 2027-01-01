@@ -761,13 +761,22 @@ func (c *Configurator) installESPSyncFiles(sourcePartUUID, destinationPartUUID s
 	}
 	return nil
 }
+
+// installBundledEFIFallbackLoader makes the removable path of the ESP start
+// the target root. It uses the shim and GRUB that the image put on the ESP
+// (signedLoaderVendor), which also boot with Secure Boot on, or else the
+// unsigned loader of the ramdisk.
 func (c *Configurator) installBundledEFIFallbackLoader(rootDev string) error {
 	loaderName, err := efiRemovableLoaderName(runtime.GOARCH)
 	if err != nil {
 		return err
 	}
+	vendor, err := signedLoaderVendor(c.rootDir, targetESP, runtime.GOARCH)
+	if err != nil {
+		return err
+	}
 	assetPath := filepath.Join(efiFallbackAssetDirectory, loaderName)
-	if _, err := os.Stat(assetPath); err != nil {
+	if _, err := os.Stat(assetPath); err != nil && vendor == "" {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("%w: %s", errEFIFallbackAssetMissing, assetPath)
 		}
@@ -777,24 +786,15 @@ func (c *Configurator) installBundledEFIFallbackLoader(rootDev string) error {
 	if _, err := os.Stat(targetGrub); err != nil {
 		return fmt.Errorf("target GRUB config %s is required for EFI fallback handoff: %w", targetGrub, err)
 	}
-
-	handoffID, err := newEFIFallbackHandoffID()
+	marker, err := writeGRUBMarker(c.rootDir, rootDev)
 	if err != nil {
-		return fmt.Errorf("creating EFI fallback handoff id: %w", err)
+		return err
 	}
-	marker := grubMarkerPrefix + handoffID
-	markerPath := filepath.Join(c.rootDir, marker)
-	if err := ensureTargetParentWithinRoot(c.rootDir, filepath.Dir(markerPath)); err != nil {
-		return fmt.Errorf("EFI fallback marker directory: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(markerPath), 0o755); err != nil {
-		return fmt.Errorf("creating EFI fallback marker directory: %w", err)
-	}
-	if err := writeFileAtomic(markerPath, []byte(rootDev+"\n"), 0o644); err != nil {
-		return fmt.Errorf("writing EFI fallback marker: %w", err)
+	if vendor != "" {
+		return installSignedLoader(c.rootDir, targetESP, vendor, runtime.GOARCH, grubHandoffConfig(marker))
 	}
 
-	efiBootDir := filepath.Join(c.rootDir, "boot", "efi", "EFI", "BOOT")
+	efiBootDir := filepath.Join(c.rootDir, targetESP, "EFI", "BOOT")
 	if err := ensureTargetParentWithinRoot(c.rootDir, efiBootDir); err != nil {
 		return fmt.Errorf("EFI fallback directory: %w", err)
 	}
@@ -804,12 +804,32 @@ func (c *Configurator) installBundledEFIFallbackLoader(rootDev string) error {
 	if err := copyRegularFile(assetPath, filepath.Join(efiBootDir, loaderName), 0o644); err != nil {
 		return fmt.Errorf("copy bundled EFI fallback loader: %w", err)
 	}
-
 	if err := writeFileAtomic(filepath.Join(efiBootDir, "grub.cfg"), []byte(grubHandoffConfig(marker)), 0o644); err != nil {
 		return fmt.Errorf("writing EFI fallback grub config: %w", err)
 	}
 	slog.Info("installed bundled EFI fallback loader", "loader", filepath.Join(efiBootDir, loaderName), "root", rootDev, "marker", marker)
 	return nil
+}
+
+// writeGRUBMarker writes a file with a unique name into the target root and
+// returns its path there. GRUB finds the slot by it.
+func writeGRUBMarker(root, rootDev string) (string, error) {
+	handoffID, err := newEFIFallbackHandoffID()
+	if err != nil {
+		return "", fmt.Errorf("creating EFI fallback handoff id: %w", err)
+	}
+	marker := grubMarkerPrefix + handoffID
+	markerPath := filepath.Join(root, marker)
+	if err := ensureTargetParentWithinRoot(root, filepath.Dir(markerPath)); err != nil {
+		return "", fmt.Errorf("EFI fallback marker directory: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(markerPath), 0o755); err != nil {
+		return "", fmt.Errorf("creating EFI fallback marker directory: %w", err)
+	}
+	if err := writeFileAtomic(markerPath, []byte(rootDev+"\n"), 0o644); err != nil {
+		return "", fmt.Errorf("writing EFI fallback marker: %w", err)
+	}
+	return marker, nil
 }
 
 func validateChrootDevicePath(name, value string) (string, error) {

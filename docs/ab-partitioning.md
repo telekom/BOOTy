@@ -95,9 +95,67 @@ BOOTy writes `root=PARTLABEL=BOOTY-ROOT-A` or `root=PARTLABEL=BOOTY-ROOT-B` into
 the GRUB defaults of the target root. Kexec and firmware boots then use the
 same root slot.
 
-A/B mode does not create an EFI NVRAM boot entry. BOOTy installs the removable
-EFI fallback loader instead. With `preserveExisting`, BOOTy also keeps the
-existing EFI boot entries.
+A/B mode does not create an EFI NVRAM boot entry. The firmware starts the
+removable loader `EFI/BOOT/BOOTX64.EFI` (`BOOTAA64.EFI` on arm64) instead. With
+`preserveExisting`, BOOTy also keeps the existing EFI boot entries.
+
+A `grub.cfg` on the ESP selects the slot. It searches for a marker file with a
+unique name, `/etc/booty/grub-target-<id>`, that BOOTy writes into the slot, and
+then loads `/boot/grub/grub.cfg` of that slot. BOOTy does not count boots.
+
+The file is `EFI/BOOT/grub.cfg`. When BOOTy installed the signed loader of the
+image (next section), with Secure Boot on or off, the same file is also
+`EFI/<vendor>/grub.cfg`: which of the two the signed GRUB reads depends on its
+version. A package update of shim or GRUB in the installed system can run
+`grub-install`, which overwrites `EFI/<vendor>/grub.cfg` and can overwrite the
+slot selection with it. Hold these packages.
+
+## Secure Boot
+
+When the ESP of the image has the shim and GRUB of Ubuntu or Debian
+(`EFI/ubuntu` or `EFI/debian`, `shimx64.efi` and `grubx64.efi`), BOOTy installs
+them as the removable loader, with Secure Boot on or off. BOOTy removes
+`fbx64.efi` from `EFI/BOOT`: shim would start it to create NVRAM entries. An
+image without them gets the GRUB of the BOOTy ramdisk, which has no signature
+and boots only with Secure Boot off.
+
+With Secure Boot on, or with `SECUREBOOT_REENABLE=true`, BOOTy copies the ESP of
+the image into RAM and looks for the loaders before it changes the host. The run
+fails with `BOOTY-EFI-014` when the image has no signed loader. A qcow2 image
+fails too, because BOOTy cannot read its ESP before the wipe: use a raw image,
+compressed or not. A plain root file system image has no ESP and fails. If BOOTy cannot read the EFI variables
+on a UEFI host, it checks the image as if Secure Boot were on.
+
+An upgrade with Secure Boot on does not use kexec, because the kernel of the
+BOOTy ISO refuses, for example, Ubuntu kernels under lockdown. Before BOOTy stops
+RAID arrays or changes boot entries, it checks that the ESP of the host has a
+signed loader. Before it writes the slot, it makes the ESP start only the active
+slot ([Preserve-Existing Upgrades](#preserve-existing-upgrades)). An ESP with the
+unsigned loader of an earlier BOOTy then gets the signed one from its
+`EFI/<vendor>` directory. BOOTy does not write a shim or GRUB that is already
+there.
+
+As its last change, after it unmounted the new slot, BOOTy sets a flag in
+`EFI/BOOT/booty-ab.env`. Then it reboots. GRUB clears the flag and starts the
+new slot. If it cannot clear the flag, it starts the active slot. Every later
+boot starts the active slot, like after an upgrade with kexec. When a step fails
+before the flag is set, no boot starts the new slot. A resumed run
+(`BOOTY_RESUME`) clears the flag first and sets it again at the end.
+
+Limits:
+
+- An upgrade does not update the shim and GRUB on the ESP. They come from the
+  first installation. If a revocation (SBAT or `dbx`) covers them, the host does
+  not boot with Secure Boot on until they are replaced.
+- The shim on the ESP must accept the kernel of the new image. A change between
+  Ubuntu and Debian needs a new installation.
+  If the shim refuses the kernel, GRUB stops with an error and waits. The flag
+  is already cleared, so the next reset starts the active slot. A new
+  installation with such a kernel does not boot.
+- BOOTy checks that the loaders exist, not their signatures and not the one of
+  the kernel.
+- `PARTITION_LAYOUT` installations outside A/B mode still get the unsigned
+  loader.
 
 ## Shared Data Partitions
 
@@ -132,15 +190,14 @@ If `root=` does not identify an A/B slot, for example after a virtual-media
 boot, BOOTy skips check 3 and relies on check 4. A stale `AB_ACTIVE_SLOT`
 value then cannot wipe the active root partition.
 
-Then BOOTy makes the firmware boot path start the active slot. The `grub.cfg`
-in `EFI/BOOT` on the ESP finds a slot by a marker file,
-`/etc/booty/grub-target-<id>`. If the active slot does not have the marker that
-this file names, BOOTy creates it there: this is the only change to the active
-slot. From the next step on, which clears the target slot, only the active slot
-has the marker. Every firmware boot, also after a power loss, a failed upgrade
-or a good one, then starts the active slot. This also repairs a host that an
-earlier BOOTy left at the GRUB prompt. Boot BOOTy and run an upgrade with the
-slot that was in use as `activeSlot`.
+Then BOOTy makes the firmware boot path start the active slot. If the active
+slot does not have the marker that the `grub.cfg` on the ESP names, BOOTy
+creates it there: this is the only change to the active slot. From the next step
+on, which clears the target slot, only the active slot has the marker. Every
+firmware boot, also after a power loss, a failed upgrade or a good one, then
+starts the active slot. This also repairs a host that an earlier BOOTy left at
+the GRUB prompt. Boot BOOTy and run an upgrade with the slot that was in use as
+`activeSlot`.
 
 If the power fails between these two steps, both slots can have the marker, and
 the firmware can start either of them. Both are still complete.
@@ -148,9 +205,12 @@ the firmware can start either of them. Both are still complete.
 If BOOTy cannot create the marker, for example because the active slot is full or
 read-only, the update stops. The target slot is unchanged.
 
-BOOTy does not write to the ESP here, unless the `grub.cfg` is empty or
-incomplete. It then replaces the file. FAT has no journal, so a power loss in
-exactly that moment can damage it again.
+With Secure Boot off, BOOTy does not write to the ESP here, unless the
+`grub.cfg` is empty or incomplete. It then replaces the file. With Secure Boot
+on, it replaces a `grub.cfg` that does not name only the active slot, and
+replaces it again at the end to start the new slot once ([Secure
+Boot](#secure-boot)). FAT has no journal, so a power loss in exactly that moment
+can damage the file.
 
 Limits:
 
@@ -165,10 +225,10 @@ image into it. If the write fails or the checksum does not match, BOOTy writes
 zeros to the start of the changed partitions (see
 [docs/disk.md](disk.md#failed-image-writes)).
 
-Preserve-existing upgrades require kexec. BOOTy keeps `/newroot` mounted until
-kexec runs. If kexec is disabled or fails, BOOTy powers off and does not do a
-normal reboot, because the firmware boot path can still point at the old
-active slot.
+With Secure Boot off, preserve-existing upgrades require kexec. BOOTy keeps
+`/newroot` mounted until kexec runs. If kexec is disabled or fails, BOOTy powers
+off and does not do a normal reboot, because the firmware starts the active
+slot.
 
 The kexec handoff has limits: it skips the firmware, so boot counting,
 `BootNext`, measured boot and firmware changes do not apply. See

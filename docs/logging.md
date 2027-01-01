@@ -563,7 +563,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `step made no progress within its budget, stopping the watchdog keepalive; the hardware resets the host`: `budget`, `code`, `idle`, `reset_within`, `step`
 
-### WARN (410 messages)
+### WARN (412 messages)
 
 #### WARN `.`
 
@@ -716,6 +716,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `failed to open device for wipe`: `device`, `error`
 - `failed to sync wipe`: `device`, `error`
 - `failed to unmount ramdisk`: `error`
+- `failed to unmount the EFI system partition of the image`: `error`, `mountpoint`
 - `failed to wipe partition table`: `device`, `error`
 - `failed to wipe the end of the device`: `device`, `error`
 - `hole punch failed, writing zeros from here on`: `error`
@@ -987,6 +988,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `skipping symlink in copy tree`: `path`
 - `skipping unsupported shared data seed entry`: `mode`, `path`
 - `target root still mounted from an earlier attempt, unmounting`: `root`
+- `the EFI variables are not available, the Secure Boot state is unknown`
 - `the UKI signed by the image pipeline keeps its .cmdline: the per-host kernel parameters reach the GRUB fallback entry only`: `params`
 - `the firmware refused the Secure Boot update; secureboot-db of the image gets the same answer, so PCR 7 stays`: `error`, `file`, `variable`
 - `the firmware variable has a malformed signature list: comparing with the entries before it`: `entries`, `error`, `variable`
@@ -1068,7 +1070,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `progress resumed, petting the watchdog again`: `step`
 - `watchdog keepalive failed`: `error`
 
-### INFO (499 messages)
+### INFO (502 messages)
 
 #### INFO `.`
 
@@ -1118,6 +1120,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `provisioning succeeded, powering off for orchestrator to manage boot`
 - `ramdisk hostname set`: `hostname`
 - `released target filesystems before kexec`: `leftAlone`, `readOnly`, `root`, `unmounted`
+- `secure boot is on, the firmware starts the new A/B slot; skipping kexec`
 - `secure boot re-enable or MOK enrollment requested, hard reboot required; skipping kexec`
 - `setting up LACP bond`
 - `setting up VLAN interfaces`: `count`
@@ -1497,6 +1500,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `image reachable`: `url`
 - `image step memory`: `min_available_mib`, `peak_used_mib`, `total_mib`
 - `installed bundled EFI fallback loader`: `loader`, `marker`, `root`
+- `installed the signed boot loader of the image`: `loader`, `vendor`
 - `keeping target root mounted for kexec`: `root`
 - `keeping the target resolv.conf`
 - `keeping the tmpfs entries of the image fstab`: `mountpoints`
@@ -1587,6 +1591,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `sysext layer loaded`: `mode`, `name`, `path`
 - `sysext provisioning enabled with no layers`
 - `the firmware starts the active A/B slot`: `marker`
+- `the next firmware boot starts the new A/B slot once`: `marker`
 - `update-grub not found in the target, skipping like the legacy CAPRF provisioner`
 - `using configured deprovision disk`: `device`
 - `using configured disk device`: `device`

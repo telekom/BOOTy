@@ -173,6 +173,7 @@ func TestDefaultPolicies(t *testing.T) {
 		"report-init", "configure-dns", "stream-image",
 		"setup-raid", "detect-disk", "partprobe", "report-success",
 		"create-efi-boot-entry", "create-mirror-efi-boot-entry",
+		"check-secureboot-loader",
 	}
 	for _, name := range required {
 		if _, ok := DefaultPolicies[name]; !ok {

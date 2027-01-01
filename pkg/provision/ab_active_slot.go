@@ -48,6 +48,9 @@ func (o *Orchestrator) pointFirmwareToActiveSlot(ctx context.Context) error {
 	if !o.cfg.Provision.AB.PreserveExisting || o.bootPartition == "" {
 		return nil
 	}
+	if o.cfg.Provision.AB.FirmwareTrial {
+		return o.installActiveSlotLoader(ctx)
+	}
 	configs, err := o.grubHandoffConfigs(ctx)
 	if err != nil {
 		return err

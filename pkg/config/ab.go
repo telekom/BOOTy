@@ -55,6 +55,11 @@ type ABConfig struct {
 	// Use this for OS upgrades on an existing A/B layout.
 	PreserveExisting bool `yaml:"preserveExisting" json:"preserveExisting"`
 
+	// FirmwareTrial is not configuration: BOOTy sets it for an upgrade with
+	// Secure Boot on, which starts the new slot through the firmware once
+	// instead of with kexec.
+	FirmwareTrial bool `yaml:"-" json:"-"`
+
 	// BootSizeMB is the shared EFI system partition size. Zero defaults to 512.
 	BootSizeMB int `yaml:"bootSizeMB" json:"bootSizeMB"`
 

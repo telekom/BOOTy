@@ -133,7 +133,7 @@ func (o *Orchestrator) withEncryptionSteps(steps []Step) []Step {
 				// After the GRUB entry, so the UKI comes first in BootOrder.
 				out = append(out, Step{"create-uki-boot-entry", o.createUKIBootEntry})
 			}
-		case "report-success":
+		case "stage-ab-trial":
 			out = append(out, Step{"close-encrypted-disk", o.closeEncryptedDisk})
 		}
 		out = append(out, st)

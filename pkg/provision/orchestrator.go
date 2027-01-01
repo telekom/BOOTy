@@ -124,9 +124,13 @@ type Orchestrator struct {
 	// load-image-partition-layout could not unmount; release-stale-mounts
 	// unmounts it before a retry writes the disk again.
 	imageLayoutMount string
-	bestImageURL     string           // resolved by verify-image, reused by stream-image
-	imageDigest      string           // OCI manifest digest that verify-image resolved
-	report           *ProvisionReport // built by write-provision-report
+	bestImageURL     string // resolved by verify-image, reused by stream-image
+
+	// signedLoaderRequired is set by check-secureboot-loader for a new A/B
+	// installation that must boot with Secure Boot on.
+	signedLoaderRequired bool
+	imageDigest          string           // OCI manifest digest that verify-image resolved
+	report               *ProvisionReport // built by write-provision-report
 	// reportWritten is true when a resumed run finds write-provision-report
 	// done: the step then rebuilds the report but keeps the file, which
 	// copy-machine-files or a machine command may have replaced.
@@ -183,9 +187,10 @@ func (o *Orchestrator) provisionSteps() []Step {
 		{"fetch-partition-layout", o.fetchPartitionLayout},
 		{"validate-provision-inputs", o.validateProvisionInputs},
 		{"verify-image", o.verifyImageSignature},
-		{"disable-lvm", o.disableLVM},
-		{"stop-raid", o.stopRAID},
 		{"mount-efivarfs", o.mountEFIVars},
+		{"check-secureboot-loader", o.checkABSecureBoot},
+		{"disable-lvm", o.disableLVM},
+		{"stop-raid", o.stopRAID}, // can zero RAID superblocks
 		{"remove-efi-entries", o.removeEFIBootEntries},
 		{"setup-mellanox", o.setupMellanox},
 		{"configure-sriov", o.configureSRIOV},
@@ -240,6 +245,9 @@ func (o *Orchestrator) provisionSteps() []Step {
 		// key is gone and a reprovisioning replaces it.
 		{"enroll-module-signing-key", o.enrollModuleSigningKey},
 		{"teardown-chroot", o.teardownChroot},
+		// The last change: until then the firmware starts the active slot,
+		// also when a step or the unmount fails.
+		{"stage-ab-trial", o.stageABTrial},
 		{"report-success", o.reportSuccess},
 	}
 	if o.encryptionEnabled() {
@@ -298,6 +306,7 @@ func resumeStateSteps() map[string]struct{} {
 		"validate-provision-inputs": {},
 		"verify-image":              {},
 		"mount-efivarfs":            {},
+		"check-secureboot-loader":   {},
 		"setup-mellanox":            {},
 		"configure-sriov":           {},
 		"detect-disk":               {},
@@ -315,7 +324,9 @@ func resumeStateSteps() map[string]struct{} {
 		// The report lives in memory until report-success logs it; the
 		// file is not written again (see reportWritten).
 		"write-provision-report": {},
-		"teardown-chroot":        {},
+		// check-secureboot-loader disables the trial of the new slot.
+		"stage-ab-trial":  {},
+		"teardown-chroot": {},
 		// The per-host key and its certificate exist only in memory, and
 		// enroll-module-signing-key enrolls only the certificate of this run.
 		// Signing again replaces the earlier signatures and certificate, so
@@ -2078,6 +2089,9 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	if err := o.validateABPreserveExistingLayout(ctx); err != nil {
 		return err
 	}
+	if err := o.requireABSecureBootUpgrade(ctx); err != nil {
+		return err
+	}
 	if err := o.pointFirmwareToActiveSlot(ctx); err != nil {
 		return fmt.Errorf("keep the active A/B slot bootable before the target slot is written: %w", err)
 	}
@@ -3696,6 +3710,9 @@ func (o *Orchestrator) configureGRUB(ctx context.Context) error {
 //
 //nolint:nestif // bootloader policy branches are deliberately kept adjacent to the install step.
 func (o *Orchestrator) installEFIFallbackLoader(ctx context.Context) error {
+	if err := o.requireInstalledSignedLoader(); err != nil {
+		return err
+	}
 	newESP := o.isABImageMode() && !o.cfg.Provision.AB.PreserveExisting
 	if o.cfg.Provision.Disk.PartitionLayout != nil && !o.isABImageMode() {
 		newESP = true
@@ -3885,6 +3902,7 @@ func ShouldKeepTargetRootMountedForKexec(cfg *config.MachineConfig, firmwareChan
 	}
 	return !cfg.KexecDisabled() &&
 		!cfg.Provision.SecureBoot.NeedsFirmwareReboot() &&
+		!cfg.Provision.AB.FirmwareTrial &&
 		!firmwareChanged
 }
 
@@ -4047,10 +4065,11 @@ func PlannedHandoff(cfg *config.MachineConfig, firmwareChanged bool, root string
 
 // RequiresABKexec reports an A/B preserve-existing provision: the firmware
 // boot path still points at the active slot, so only kexec starts the new
-// one, and without kexec BOOTy powers off instead of a reboot.
+// one, and without kexec BOOTy powers off instead of a reboot. With Secure
+// Boot on the ESP is prepared to start the new slot once (FirmwareTrial).
 func RequiresABKexec(cfg *config.MachineConfig) bool {
 	return strings.EqualFold(strings.TrimSpace(cfg.Provision.Image.Mode), config.ImageModeAB) &&
-		cfg.Provision.AB.PreserveExisting
+		cfg.Provision.AB.PreserveExisting && !cfg.Provision.AB.FirmwareTrial
 }
 
 func (o *Orchestrator) reportTerminalSuccess(ctx context.Context, operation, message string) error {

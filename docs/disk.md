@@ -52,6 +52,10 @@ fails, the run stops before any disk is changed and BOOTy reports the error.
 `fetch-partition-layout` fetches `PARTITION_LAYOUT_URL` before the inputs
 are validated (see [Layout Sources](#layout-sources)).
 
+`check-secureboot-loader` refuses an image that cannot boot with Secure Boot
+before any of these steps (see
+[ab-partitioning.md](ab-partitioning.md#secure-boot)).
+
 The provisioning pipeline then runs the disk steps in this order:
 
 1. `disable-lvm` and `stop-raid`: deactivate LVM volume groups
