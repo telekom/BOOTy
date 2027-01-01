@@ -235,12 +235,12 @@ func TestABActiveSlotUUIDIsReadBeforeTheErase(t *testing.T) {
 // What is on the ESP starts the active slot. No upgrade may write the menu
 // of the new slot there, whatever the UUIDs are.
 func TestUpgradeRefusesGRUBConfigOutsideSlot(t *testing.T) {
-	old := sameFileSystem
-	sameFileSystem = func(a, _ string) (bool, error) {
+	old := sameMount
+	sameMount = func(a, _ string) (bool, error) {
 		path, err := filepath.EvalSymlinks(a)
 		return !strings.Contains(path+"/", "/boot/efi/"), err
 	}
-	t.Cleanup(func() { sameFileSystem = old })
+	t.Cleanup(func() { sameMount = old })
 	for _, tc := range []struct {
 		name, link, to string // link below /boot
 		wantErr        bool

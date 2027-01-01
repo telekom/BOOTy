@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -122,7 +121,7 @@ func (o *Orchestrator) requireGRUBConfigInSlot() error {
 		return fmt.Errorf("grub.cfg of the target slot: %w", err)
 	}
 	for _, path := range paths {
-		same, err := sameFileSystem(path, o.config.rootDir)
+		same, err := sameMount(path, o.config.rootDir)
 		if err != nil {
 			return err
 		}
@@ -133,13 +132,21 @@ func (o *Orchestrator) requireGRUBConfigInSlot() error {
 	return nil
 }
 
-// sameFileSystem is replaced by tests.
-var sameFileSystem = func(a, b string) (bool, error) {
-	var sa, sb syscall.Stat_t
-	if err := errors.Join(syscall.Stat(a, &sa), syscall.Stat(b, &sb)); err != nil {
-		return false, fmt.Errorf("compare the file systems of %s and %s: %w", a, b, err)
+// sameMount reports whether a and b are on the same mount. The device number
+// does not tell: each Btrfs subvolume has its own. Tests replace it.
+var sameMount = func(a, b string) (bool, error) {
+	var ids [2]uint64
+	for i, path := range []string{a, b} {
+		var st unix.Statx_t
+		if err := unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_MNT_ID, &st); err != nil {
+			return false, fmt.Errorf("mount of %s: %w", path, err)
+		}
+		if st.Mask&unix.STATX_MNT_ID == 0 {
+			return false, fmt.Errorf("mount of %s: the kernel does not report it", path)
+		}
+		ids[i] = st.Mnt_id
 	}
-	return sa.Dev == sb.Dev, nil
+	return ids[0] == ids[1], nil
 }
 
 // targetFile returns the regular file below the target root that imagePath
