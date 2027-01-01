@@ -227,6 +227,9 @@ func (m *Mstconfig) readVFs(pf *PF, params []nvParam, want *FirmwareSettings, r 
 // When the read fails, the value counts as drift from want: a port that is
 // stored as off must not pass as on.
 func (m *Mstconfig) storedPortEnable(pf *PF, shared string, active, want bool) string {
+	if shared == "false" { // off for all ports: the driver ANDs it with the enable of the port
+		return shared
+	}
 	if m.portEnable != nil {
 		v, err := m.portEnable(pf)
 		if err != nil {

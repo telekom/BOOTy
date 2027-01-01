@@ -341,6 +341,21 @@ func TestMstconfigPerPortVFs(t *testing.T) {
 	}
 }
 
+// TestMstconfigSharedOff: SRIOV_EN off wins over the enable of a port, so a
+// profile with SR-IOV off passes without a write when devlink cannot be read.
+func TestMstconfigSharedOff(t *testing.T) {
+	pf := mlxPF("0000:3b:00.0", "p0")
+	cmd := &fakeCmd{out: map[string]string{queryCmd("mstconfig", pf.PCIAddress): "Configurations: Default Current Next Boot\n" +
+		"SRIOV_EN False(0) False(0) False(0)\nNUM_OF_VFS 0 8 8\nPF_NUM_OF_VF_VALID False(0) True(1) True(1)\nPF_NUM_OF_VF 0 64 64\n"}}
+	m := NewMstconfig(cmd)
+	m.portEnable = func(*PF) (string, error) { return "", errors.New("EIO") }
+	p := Profile{Name: "off", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{SRIOVEnabled: ptr(false)}}
+	res, _, err := runReconcile(t, &Config{Profiles: []Profile{p}}, []PF{*pf}, m)
+	if err != nil || res.Reboot || len(cmd.calls) != 1 {
+		t.Fatalf("%v reboot %v calls %q", err, res.Reboot, cmd.calls)
+	}
+}
+
 // sharedNV mirrors a set on one PCI function to the query of the other.
 type sharedNV struct{ *fakeCmd }
 
