@@ -248,12 +248,30 @@ func TestRouterASLoopCheck(t *testing.T) {
 			for _, family := range families {
 				want[family] = tt.want
 			}
-			for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline) && !reflect.DeepEqual(got(), want); {
-				time.Sleep(100 * time.Millisecond)
+			// The Adj-RIB-In also counts the rejected paths as received, so
+			// with three received paths per family no update is missing.
+			done := func() bool {
+				n := 0
+				if err := booty.ListPeer(ctx, &apipb.ListPeerRequest{}, func(p *apipb.Peer) {
+					for _, af := range p.GetAfiSafis() {
+						if st := af.GetState(); st.GetReceived() == 3 && st.GetAccepted() == uint64(len(tt.want)) {
+							n++
+						}
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return n == len(families) && reflect.DeepEqual(got(), want)
 			}
-			time.Sleep(500 * time.Millisecond) // a path that must be rejected may come later
-			if g := got(); !reflect.DeepEqual(g, want) {
-				t.Errorf("accepted paths by occurrences of the router AS = %v, want %v", g, want)
+			tick := time.NewTicker(100 * time.Millisecond)
+			defer tick.Stop()
+			timeout := time.After(30 * time.Second)
+			for !done() {
+				select {
+				case <-tick.C:
+				case <-timeout:
+					t.Fatalf("accepted paths by occurrences of the router AS = %v, want %v, of 3 received paths per family", got(), want)
+				}
 			}
 		})
 	}
