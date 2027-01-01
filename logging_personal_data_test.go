@@ -99,7 +99,7 @@ var nonPersonalFields = strings.Fields(`
 	total_mib tpm2PCRs tpm2PublicKeyPCRs ttl tunnel_types tx type udev_name uefi unchanged_bytes underlay
 	underlay_subnet unit unmountError unmounted uploaded uptime url valid value var variable vendor version vg
 	vlan vni volumes vpn_rt vrf vrf_table_id vxlan wait waited want writable written_bytes
-	fstype uuid
+	uuid
 `)
 
 // loggerWithKeys returns the keys that .With adds to a logger: they are on
