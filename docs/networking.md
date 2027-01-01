@@ -299,11 +299,11 @@ same resolution:
     with full graceful restart (`bgp graceful-restart`) lists families in
     the GR capability, and GoBGP takes its new connection as a restart
     whatever the F bit says, like FRR. The fork tags v4.11.0-booty.5 and
-    booty.6 did so only when the F bit of the new OPEN was set. The
-    production template lab with the option on has not been
-    run again since. Without the option
-    the leaf's connection usually arrives first, and the lab passed 10 of
-    10 jobs. The peer restart above stays:
+    booty.6 did so only when the F bit of the new OPEN was set. With
+    v4.13.0-booty.1 and the option on, the production template lab passed
+    10 of 10 jobs (two manual runs, all five variants). Without the option
+    the leaf's connection usually arrives first, and the lab passed 20 of
+    20 jobs. The peer restart above stays:
     GoBGP still holds a peer in Idle for its idle hold time after the peer
     ended the session and refuses the leaf meanwhile, which
     `ConnectAtOnce` does not change.
