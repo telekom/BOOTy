@@ -141,7 +141,13 @@ func (c *Configurator) targetFile(imagePath string) (path string, info os.FileIn
 			return "", nil, fmt.Errorf("%s is not a file: %w", imagePath, err)
 		}
 		if !filepath.IsAbs(link) {
-			link = filepath.Join(filepath.Dir(imagePath), link)
+			// The directory can be a symlink too. targetPath checked it.
+			dir, err1 := filepath.EvalSymlinks(filepath.Dir(path))
+			root, err2 := filepath.EvalSymlinks(c.rootDir)
+			if err := errors.Join(err1, err2); err != nil {
+				return "", nil, fmt.Errorf("directory of %s: %w", imagePath, err)
+			}
+			link = strings.TrimPrefix(dir, root) + "/" + link
 		}
 		imagePath = link
 	}

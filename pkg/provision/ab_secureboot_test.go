@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/telekom/BOOTy/pkg/config"
+	"github.com/telekom/BOOTy/pkg/disk"
 	"github.com/telekom/BOOTy/pkg/image"
 )
 
@@ -395,6 +396,32 @@ func TestStageABTrialFailureLeavesFlagOff(t *testing.T) {
 		t.Fatal("no error for a grub.cfg that cannot be written")
 	}
 	if env, err := os.ReadFile(filepath.Join(esp, abTrialEnv)); err != nil || strings.Contains(string(env), "booty_trial=1") {
+		t.Fatalf("flag = %q, %v", env, err)
+	}
+}
+
+// A failed stage-ab-trial must not leave a host that starts the new slot.
+func TestStageABTrialClearsFlagWhenUnmountFails(t *testing.T) {
+	cfg := abSecureBootConfig(true)
+	cfg.Provision.AB.FirmwareTrial = true
+	o := newTestOrchestrator(t, cfg, &mockProvider{})
+	o.targetDisk, o.bootPartition, o.rootPartition = "/dev/sda", "/dev/sda1", "/dev/sda3"
+	esp, active := t.TempDir(), t.TempDir()
+	writeVendorESP(t, esp)
+	mustMkdir(t, filepath.Join(active, "etc/booty"), 0o755)
+	fakeMounts(t, map[string]string{"/dev/sda1": esp, "/dev/sda2": active, "/dev/sda3": t.TempDir()})
+	busy, unmount := errors.New("busy"), unmountPart
+	unmountPart = func(mgr *disk.Manager, dir string) error {
+		err := unmount(mgr, dir)
+		if env, _ := os.ReadFile(filepath.Join(esp, abTrialEnv)); strings.Contains(string(env), "booty_trial=1") {
+			err = busy
+		}
+		return err
+	}
+	if err := o.stageABTrial(context.Background()); !errors.Is(err, busy) {
+		t.Fatalf("err = %v", err)
+	}
+	if env, err := os.ReadFile(filepath.Join(esp, abTrialEnv)); err != nil || !strings.Contains(string(env), "booty_trial=0\n") {
 		t.Fatalf("flag = %q, %v", env, err)
 	}
 }

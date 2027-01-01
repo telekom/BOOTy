@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/telekom/BOOTy/pkg/watchdog"
@@ -55,11 +56,18 @@ func TestInspectBootPartitionReportsProgress(t *testing.T) {
 	oldInterval := progressTickInterval
 	progressTickInterval = time.Millisecond
 	t.Cleanup(func() { progressTickInterval = oldInterval })
-	p := &progressCounter{}
-	watchdog.Activate(p)
 	t.Cleanup(func() { watchdog.Activate(nil) })
-	if err := inspectBootPartition(t.Context(), &waitingReader{Reader: bytes.NewReader(testGPTImage(t)), p: p}, func(string) error { return nil }); err != nil {
-		t.Fatal(err)
+	for name, read := range map[string]func(io.Reader) error{
+		"inspect": func(r io.Reader) error {
+			return inspectBootPartition(t.Context(), r, func(string) error { return nil })
+		},
+		"size": func(r io.Reader) error { _, err := efiPartitionSize(r); return err },
+	} {
+		p := &progressCounter{}
+		watchdog.Activate(p)
+		if err := read(&waitingReader{Reader: iotest.HalfReader(bytes.NewReader(testGPTImage(t))), p: p}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

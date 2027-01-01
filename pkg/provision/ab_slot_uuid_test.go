@@ -170,6 +170,26 @@ func TestABSlotUUIDWithoutUUID(t *testing.T) {
 	}
 }
 
+// The link counts from the real directory: /boot/grub is a symlink too.
+func TestTargetFileInLinkedDirectory(t *testing.T) {
+	c := newTestConfigurator(t, newMockCommander())
+	mustMkdir(t, filepath.Join(c.rootDir, "boot"), 0o755)
+	mustMkdir(t, filepath.Join(c.rootDir, "usr/lib/grub"), 0o755)
+	writeFile(t, filepath.Join(c.rootDir, "usr/lib/image.cfg"), "right")
+	writeFile(t, filepath.Join(c.rootDir, "boot/image.cfg"), "wrong")
+	if err := errors.Join(os.Symlink("../usr/lib/grub", filepath.Join(c.rootDir, "boot/grub")),
+		os.Symlink("../image.cfg", filepath.Join(c.rootDir, "usr/lib/grub/grub.cfg"))); err != nil {
+		t.Fatal(err)
+	}
+	path, _, err := c.targetFile("/boot/grub/grub.cfg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "right" {
+		t.Fatalf("%s = %q, %v", path, got, err)
+	}
+}
+
 // An active slot that blkid cannot read stops the upgrade before the target
 // slot is erased.
 func TestABActiveSlotUUIDIsReadBeforeTheErase(t *testing.T) {

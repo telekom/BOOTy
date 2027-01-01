@@ -50,6 +50,9 @@ func EFIPartitionSize(ctx context.Context, url string) (int64, error) {
 }
 
 func efiPartitionSize(src io.Reader) (int64, error) {
+	counter := &WriteCounter{}
+	defer startProgressTicker(counter)()
+	src = io.TeeReader(src, counter)
 	prefix, err := readStreamPrefix(src, streamABPrefixBytes)
 	if err != nil {
 		return 0, err
