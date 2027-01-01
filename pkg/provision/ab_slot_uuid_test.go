@@ -236,16 +236,19 @@ func TestABActiveSlotUUIDIsReadBeforeTheErase(t *testing.T) {
 // of the new slot there, whatever the UUIDs are.
 func TestUpgradeRefusesGRUBConfigOutsideSlot(t *testing.T) {
 	old := sameMount
+	shared := false
 	sameMount = func(a, _ string) (bool, error) {
 		path, err := filepath.EvalSymlinks(a)
-		return !strings.Contains(path+"/", "/boot/efi/"), err
+		return !shared && !strings.Contains(path+"/", "/boot/efi/"), err
 	}
 	t.Cleanup(func() { sameMount = old })
 	for _, tc := range []struct {
 		name, link, to string // link below /boot
 		wantErr        bool
+		shared         bool // /boot is a data partition
 	}{
 		{name: "no link"},
+		{name: "data partition at /boot", wantErr: true, shared: true},
 		{name: "link in the slot", link: "grub/grub.cfg", to: "../slot.cfg"},
 		{name: "file on the ESP", link: "grub/grub.cfg", to: "../efi/EFI/ubuntu/grub.cfg", wantErr: true},
 		{name: "missing file on the ESP", link: "grub/grub.cfg", to: "../efi/new.cfg", wantErr: true},
@@ -253,6 +256,7 @@ func TestUpgradeRefusesGRUBConfigOutsideSlot(t *testing.T) {
 		{name: "directory on the ESP", link: "grub", to: "efi/EFI", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			shared = tc.shared
 			o, cmd := newTestOrchestratorWithCommander(t, abSecureBootConfig(true), &mockProvider{})
 			o.targetDisk, o.rootPartition = "/dev/sda", "/dev/sda3"
 			boot := filepath.Join(o.config.rootDir, "boot")
@@ -273,8 +277,12 @@ func TestUpgradeRefusesGRUBConfigOutsideSlot(t *testing.T) {
 					writeFile(t, filepath.Join(boot, "grub/menu.cfg"), "menu\n")
 				}
 			}
-			if err := o.configureGRUB(context.Background()); (err != nil) != tc.wantErr {
+			err := o.configureGRUB(context.Background())
+			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, want an error: %v", err, tc.wantErr)
+			}
+			if tc.shared && !strings.Contains(err.Error(), "dataPartitions mountpoint") {
+				t.Fatalf("err = %v does not name the data partition", err)
 			}
 			if hasCommandName(cmd.calls, "chroot") == tc.wantErr {
 				t.Fatalf("calls = %v, want update-grub: %v", cmd.calls, !tc.wantErr)
