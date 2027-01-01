@@ -1264,21 +1264,23 @@ var supportedFilesystems = []string{"ext4", "xfs", "btrfs", "ext3", "ext2", "vfa
 
 // noRecoveryData marks a read-only inspection mount that must not replay a
 // filesystem journal. mountData maps it to the option of each filesystem.
-const noRecoveryData = "ro,norecovery"
+const noRecoveryData = "norecovery"
 
+// mountData returns filesystem options only. MS_RDONLY is a mount flag: the
+// vfat of older kernels (6.8) refuses "ro" as an option.
 func mountData(fsType, data string) string {
 	if data != noRecoveryData {
 		return data
 	}
 	switch fsType {
 	case "ext4", "ext3":
-		return "ro,noload"
+		return "noload"
 	case "xfs":
-		return "ro,norecovery"
+		return "norecovery"
 	case "btrfs":
-		return "ro,rescue=nologreplay"
+		return "rescue=nologreplay"
 	default:
-		return "ro"
+		return ""
 	}
 }
 
@@ -1298,7 +1300,7 @@ func (m *Manager) MountPartition(ctx context.Context, device, mountpoint string)
 // MountPartitionReadOnly mounts a device read-only at the given mountpoint.
 // It tries the same supported filesystem list as MountPartition.
 func (m *Manager) MountPartitionReadOnly(ctx context.Context, device, mountpoint string) error {
-	return m.mountPartition(ctx, device, mountpoint, syscall.MS_RDONLY, "ro")
+	return m.mountPartition(ctx, device, mountpoint, syscall.MS_RDONLY, "")
 }
 
 func (m *Manager) mountPartition(ctx context.Context, device, mountpoint string, flags uintptr, data string) error {
