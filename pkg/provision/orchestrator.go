@@ -2078,6 +2078,9 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	if err := o.validateABPreserveExistingLayout(ctx); err != nil {
 		return err
 	}
+	if err := o.pointFirmwareToActiveSlot(ctx); err != nil {
+		return fmt.Errorf("keep the active A/B slot bootable before the target slot is written: %w", err)
+	}
 	if err := o.prepareABTargetSlot(ctx); err != nil {
 		return err
 	}

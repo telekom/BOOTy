@@ -782,8 +782,8 @@ func (c *Configurator) installBundledEFIFallbackLoader(rootDev string) error {
 	if err != nil {
 		return fmt.Errorf("creating EFI fallback handoff id: %w", err)
 	}
-	markerRel := filepath.Join("etc", "booty", "grub-target-"+handoffID)
-	markerPath := filepath.Join(c.rootDir, markerRel)
+	marker := grubMarkerPrefix + handoffID
+	markerPath := filepath.Join(c.rootDir, marker)
 	if err := ensureTargetParentWithinRoot(c.rootDir, filepath.Dir(markerPath)); err != nil {
 		return fmt.Errorf("EFI fallback marker directory: %w", err)
 	}
@@ -805,12 +805,10 @@ func (c *Configurator) installBundledEFIFallbackLoader(rootDev string) error {
 		return fmt.Errorf("copy bundled EFI fallback loader: %w", err)
 	}
 
-	markerGRUBPath := "/" + filepath.ToSlash(markerRel)
-	grubConfig := fmt.Sprintf("search --no-floppy --set=booty_root --file %s\nset prefix=($booty_root)/boot/grub\nconfigfile ($booty_root)/boot/grub/grub.cfg\n", markerGRUBPath)
-	if err := writeFileAtomic(filepath.Join(efiBootDir, "grub.cfg"), []byte(grubConfig), 0o644); err != nil {
+	if err := writeFileAtomic(filepath.Join(efiBootDir, "grub.cfg"), []byte(grubHandoffConfig(marker)), 0o644); err != nil {
 		return fmt.Errorf("writing EFI fallback grub config: %w", err)
 	}
-	slog.Info("installed bundled EFI fallback loader", "loader", filepath.Join(efiBootDir, loaderName), "root", rootDev, "marker", markerGRUBPath)
+	slog.Info("installed bundled EFI fallback loader", "loader", filepath.Join(efiBootDir, loaderName), "root", rootDev, "marker", marker)
 	return nil
 }
 

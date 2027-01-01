@@ -132,6 +132,31 @@ If `root=` does not identify an A/B slot, for example after a virtual-media
 boot, BOOTy skips check 3 and relies on check 4. A stale `AB_ACTIVE_SLOT`
 value then cannot wipe the active root partition.
 
+Then BOOTy makes the firmware boot path start the active slot. The `grub.cfg`
+in `EFI/BOOT` on the ESP finds a slot by a marker file,
+`/etc/booty/grub-target-<id>`. If the active slot does not have the marker that
+this file names, BOOTy creates it there: this is the only change to the active
+slot. From the next step on, which clears the target slot, only the active slot
+has the marker. Every firmware boot, also after a power loss, a failed upgrade
+or a good one, then starts the active slot. This also repairs a host that an
+earlier BOOTy left at the GRUB prompt. Boot BOOTy and run an upgrade with the
+slot that was in use as `activeSlot`.
+
+If the power fails between these two steps, both slots can have the marker, and
+the firmware can start either of them. Both are still complete.
+
+BOOTy does not write to the ESP here, unless the `grub.cfg` is empty or
+incomplete. It then replaces the file. FAT has no journal, so a power loss in
+exactly that moment can damage it again.
+
+Limits:
+
+- If no `grub.cfg` on the ESP comes from BOOTy, for example after
+  `grub-install --removable` in the installed system, BOOTy logs a warning and
+  leaves the boot path as it is. These hosts are not protected.
+- Do not make an image from a host that BOOTy installed without deleting
+  `/etc/booty/grub-target-*`: both slots can then have the same marker.
+
 Then BOOTy clears the filesystem signatures of the target slot and streams the
 image into it. If the write fails or the checksum does not match, BOOTy writes
 zeros to the start of the changed partitions (see
