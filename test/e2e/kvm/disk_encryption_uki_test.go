@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -602,10 +603,14 @@ func (vm *ukiVM) enrollDB(certPEM []byte) {
 		"--add-db", "a0baa8a3-041d-48a8-bc87-c36d121b5e3d", p)
 }
 
+// kernelMessage is a kernel line on the console. The kernel can print it in
+// the middle of a line of BOOTy.
+var kernelMessage = regexp.MustCompile(`\[ *\d+\.\d{6}\] [^\n]*\n`)
+
 // requireLogLine fails unless one line of out has every part.
 func requireLogLine(t *testing.T, out []byte, parts ...string) {
 	t.Helper()
-	for line := range strings.Lines(string(out)) {
+	for line := range strings.Lines(kernelMessage.ReplaceAllString(string(out), "")) {
 		if !slices.ContainsFunc(parts, func(p string) bool { return !strings.Contains(line, p) }) {
 			return
 		}
@@ -710,9 +715,7 @@ func TestDiskEncryptionUKIPerHostVM(t *testing.T) {
 	out := vm.provision(vars, map[string]string{cosignTestKeyPath: cosignPEM, luksCAPath: escrow.caPEM})
 	for _, want := range []string{"image cosign signature verified", "UKI signed with per-host keys; the private keys are wiped", "UKI boot entry created",
 		"per-host kernel parameters go into the UKI .cmdline", "per-host kernel parameters not on the allow list of the UKI .cmdline"} {
-		if !strings.Contains(string(out), want) {
-			t.Fatalf("provisioning log lacks %q", want)
-		}
+		requireLogLine(t, out, want)
 	}
 	requireLogLine(t, out, "Secure Boot update applied", ukiDBXUpdateFile)
 	key := escrow.recoveryKey(t)
@@ -839,4 +842,9 @@ func TestDiskEncryptionUKICIVM(t *testing.T) {
 		t.Fatal("expected the older signed UKI to unlock (documented limitation)")
 	}
 	vm.assertNoSecrets(key, bytes.ReplaceAll(key, []byte("-"), nil))
+}
+
+func TestDiskEncryptionUKIPerHostVMLogLineSplitByKernel(t *testing.T) {
+	requireLogLine(t, []byte("msg=\"Secure Boot update applied\" file=/usr/share/secur[   59.082592] clocksource: tsc: mask\r\neboot/updates/dbx.bin\n"),
+		"Secure Boot update applied", "/usr/share/secureboot/updates/dbx.bin")
 }

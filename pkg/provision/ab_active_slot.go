@@ -31,8 +31,10 @@ func grubHandoffConfig(marker string) string {
 // isGRUBHandoff reports whether BOOTy wrote a grub.cfg of the ESP. That is
 // also true for an empty file and for one that is cut off at any point.
 func isGRUBHandoff(text []byte) bool {
+	start := bytes.Trim(text, "\x00 \n")
 	return bytes.Contains(text, []byte("booty_root")) ||
-		bytes.HasPrefix([]byte(grubHandoffConfig("")), bytes.Trim(text, "\x00 \n"))
+		bytes.HasPrefix([]byte(grubHandoffConfig("")), start) ||
+		bytes.HasPrefix([]byte(abTrialConfig("", "")), start)
 }
 
 // grubHandoffTail ends every grub.cfg of BOOTy. A file without it was not
