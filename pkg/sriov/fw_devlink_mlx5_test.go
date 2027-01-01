@@ -31,6 +31,7 @@ type mlx5NIC struct {
 	sets         []string
 	setErr       map[string]error // by "address name"
 	setFails     map[string]int   // the next n sets fail with EIO
+	readFails    bool             // register reads fail, also inside a set
 }
 
 type mlx5VFs struct {
@@ -60,6 +61,9 @@ func (n *mlx5NIC) get(_, addr, name string) (*netlink.DevlinkParam, error) {
 	}
 	if n.pf[addr] == nil {
 		return nil, unix.ENODEV
+	}
+	if n.readFails {
+		return nil, unix.EOPNOTSUPP
 	}
 	switch name {
 	case "enable_sriov":
@@ -400,6 +404,74 @@ func TestRaiseAfterHalfWrite(t *testing.T) {
 				t.Errorf("%s: %s stored %+v", failing, addr, n.stored(addr))
 			}
 		}
+	}
+}
+
+// TestMlx5FailedRegisterRead: the driver gives EOPNOTSUPP for a failed register
+// read too. That is not a NIC without VF settings per port.
+func TestMlx5FailedRegisterRead(t *testing.T) {
+	lockKernel(t)
+	p0, _ := mlx5Ports()
+	target := vfState{"true", "64"}
+
+	n := newMlx5NIC()
+	d := n.backend()
+	d.set = func(string, string, string, uint8, any) error { n.readFails = true; return unix.EOPNOTSUPP }
+	if err := d.storeVFs(p0.PCIAddress, &p0, target); !errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, ErrFirmwareLockdown) {
+		t.Fatalf("registers not readable: %v", err)
+	}
+
+	n = newMlx5NIC()
+	n.setErr[p0.PCIAddress+" total_vfs"] = unix.EOPNOTSUPP
+	if err := n.backend().storeVFs(p0.PCIAddress, &p0, target); !errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, ErrFirmwareLockdown) {
+		t.Fatalf("after the first write: %v", err)
+	}
+
+	n = newMlx5NIC()
+	d, failed := n.backend(), false
+	d.set = func(bus, addr, name string, cmode uint8, v any) error {
+		if !failed {
+			failed = true
+			return unix.EOPNOTSUPP
+		}
+		return n.set(bus, addr, name, cmode, v)
+	}
+	if err := d.storeVFs(p0.PCIAddress, &p0, target); err != nil || n.stored(p0.PCIAddress) != (mlx5VFs{true, 64}) {
+		t.Fatalf("one failed read: %v %+v", err, n.stored(p0.PCIAddress))
+	}
+}
+
+// TestMlx5PartialStore: the VFs are stored, then the next parameter fails. The
+// run fails, and a retry in the same boot asks for the reboot of both.
+func TestMlx5PartialStore(t *testing.T) {
+	lockKernel(t)
+	n := newMlx5NIC()
+	p0, _ := mlx5Ports()
+	p0.TotalVFs = 8
+	p := Profile{Name: "p", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{
+		MaxVFs: ptr(64), NVConfig: []Setting{{"CQE_COMPRESSION", "AGGRESSIVE"}}}}
+	cfg, j := &Config{Profiles: []Profile{p}}, &Journal{}
+	n.setErr[p0.PCIAddress+" cqe_compress_type"] = unix.EIO
+	if res, _, err := runReconcileJournal(t, cfg, []PF{p0}, j, n.backend()); err == nil || !res.Reboot {
+		t.Fatalf("failed run: %v reboot %v", err, res.Reboot)
+	}
+	delete(n.setErr, p0.PCIAddress+" cqe_compress_type")
+	if res, _, err := runReconcileJournal(t, cfg, []PF{p0}, j, n.backend()); err != nil || !res.Reboot {
+		t.Fatalf("retry: %v reboot %v %+v", err, res.Reboot, res.Findings)
+	}
+}
+
+// TestMlx5SameSettingTwice: CQE_COMPRESSION and cqe_compress_type are one
+// setting, so a profile with both fails before the first write.
+func TestMlx5SameSettingTwice(t *testing.T) {
+	lockKernel(t)
+	n := newMlx5NIC()
+	p0, _ := mlx5Ports()
+	p := Profile{Name: "p", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{
+		NVConfig: []Setting{{"CQE_COMPRESSION", "1"}}, DevlinkParams: []Setting{{"cqe_compress_type", "balanced"}}}}
+	if _, _, err := runReconcile(t, &Config{Profiles: []Profile{p}}, []PF{p0}, n.backend()); err == nil ||
+		!strings.Contains(err.Error(), "keep one of them") || len(n.sets) != 0 || n.compress != "balanced" {
+		t.Fatalf("%v sets %v", err, n.sets)
 	}
 }
 

@@ -95,6 +95,10 @@ func (d *DevlinkParams) Read(_ context.Context, pf *PF, want *FirmwareSettings) 
 			unsupported(settingParamPrefix+s.Name, "use sriovEnabled and maxVFs for "+s.Name+" of mlx5")
 			continue
 		}
+		if nv := nvAlias(pf, want.NVConfig, s.Name); nv != "" {
+			unsupported(settingParamPrefix+s.Name, "the same setting as nvConfig "+nv+", which the profile sets too; keep one of them")
+			continue
+		}
 		if v, reason := d.permanent(pf, s.Name); reason != "" {
 			unsupported(settingParamPrefix+s.Name, reason)
 		} else {
@@ -102,6 +106,17 @@ func (d *DevlinkParams) Read(_ context.Context, pf *PF, want *FirmwareSettings) 
 		}
 	}
 	return r, nil
+}
+
+// nvAlias returns the NV parameter of the profile that is the same setting as
+// the devlink parameter, "" when there is none.
+func nvAlias(pf *PF, nvConfig []Setting, param string) string {
+	for _, s := range nvConfig {
+		if pf.Driver == driverMlx5 && nvDevlinkParams[s.Name].param == param {
+			return s.Name
+		}
+	}
+	return ""
 }
 
 // nvPermanent returns the stored value of an NV parameter that has a devlink
@@ -197,7 +212,8 @@ func paramSpell(want, got string) string {
 }
 
 // Apply implements FirmwareBackend. Permanent parameters take effect after
-// a reboot or a devlink reload.
+// a reboot or a devlink reload. After an error reboot is true when some values
+// can be stored already.
 func (d *DevlinkParams) Apply(_ context.Context, pf *PF, change *FirmwareSettings) (bool, error) {
 	params := slices.Clone(change.DevlinkParams)
 	for _, s := range change.NVConfig {
@@ -214,13 +230,13 @@ func (d *DevlinkParams) Apply(_ context.Context, pf *PF, change *FirmwareSetting
 	changed := false
 	if change.SRIOVEnabled != nil || change.MaxVFs != nil {
 		if err := d.applyVFs(pf, change); err != nil {
-			return false, err
+			return true, err
 		}
 		changed = true
 	}
 	for _, s := range params {
 		if err := d.store(pf.Bus, pf.PCIAddress, s.Name, s.Value); err != nil {
-			return false, err
+			return changed, err
 		}
 		changed = true
 	}

@@ -22,7 +22,8 @@ type FirmwareBackend interface {
 	// Read returns the stored values of the settings that want sets.
 	Read(ctx context.Context, pf *PF, want *FirmwareSettings) (*FirmwareRead, error)
 	// Apply stores the settings that change sets. reboot is true when they
-	// take effect only after a firmware reset or a reboot.
+	// take effect only after a firmware reset or a reboot. With an error it
+	// is true when some settings can be stored already.
 	Apply(ctx context.Context, pf *PF, change *FirmwareSettings) (reboot bool, err error)
 }
 

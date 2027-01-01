@@ -160,7 +160,11 @@ func (d *DevlinkParams) storeVFs(addr string, pf *PF, s vfState) error {
 			continue
 		}
 		err := d.store(pf.Bus, addr, p.Name, p.Value)
-		if pf.Driver == driverMlx5 && errors.Is(err, unix.EOPNOTSUPP) {
+		refused := false
+		if pf.Driver == driverMlx5 && p.Name == paramEnableSRIOV && errors.Is(err, unix.EOPNOTSUPP) {
+			refused, err = d.perPortRefused(pf.Bus, addr, p, err)
+		}
+		if refused {
 			// "SRIOV is not per PF on this device": refused before any write.
 			err = fmt.Errorf("the NIC firmware has no VF settings per port, which mlx5 needs for devlink: %w", err)
 			if KernelLockdown() != "" {
@@ -173,6 +177,19 @@ func (d *DevlinkParams) storeVFs(addr string, pf *PF, s vfState) error {
 		}
 	}
 	return nil
+}
+
+// perPortRefused reports whether the driver refused the first write of a port,
+// because the firmware has no VF settings per port. mlx5_core gives EOPNOTSUPP
+// for a failed register read too, and netlink drops the message that tells them
+// apart. So the registers must be readable and a second write must be refused
+// again. It returns the result of the last write; first is the one before.
+func (d *DevlinkParams) perPortRefused(bus, addr string, p Setting, first error) (refused bool, err error) {
+	if _, _, readErr := d.vfState(bus, addr); readErr != nil {
+		return false, first
+	}
+	err = d.store(bus, addr, p.Name, p.Value)
+	return errors.Is(err, unix.EOPNOTSUPP), err
 }
 
 // restoreVFs writes the earlier VF settings of a port of the adapter when the

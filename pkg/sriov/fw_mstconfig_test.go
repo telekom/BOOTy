@@ -328,9 +328,15 @@ func TestMstconfigPerPortVFs(t *testing.T) {
 	// shows the VFs. Without a value from devlink the kernel decides.
 	cmd.out[queryCmd("mstconfig", pf.PCIAddress)] = fmt.Sprintf(table, "True(1) True(1)", "64 64")
 	for stored, wantOn := range map[string]bool{"false": false, "true": true, "": true} {
-		m.portEnable = func(*PF) string { return stored }
+		m.portEnable = func(*PF) (string, error) { return stored, nil }
 		if r, err := m.Read(context.Background(), &on, want); err != nil || *r.Values.SRIOVEnabled != wantOn {
 			t.Fatalf("stored %q: %+v %v", stored, r, err)
+		}
+	}
+	m.portEnable = func(*PF) (string, error) { return "", errors.New("EIO") }
+	for _, enable := range []bool{true, false} {
+		if r, err := m.Read(context.Background(), &on, &FirmwareSettings{SRIOVEnabled: &enable}); err != nil || *r.Values.SRIOVEnabled == enable {
+			t.Fatalf("unreadable enable passes as %v: %v", enable, err)
 		}
 	}
 }

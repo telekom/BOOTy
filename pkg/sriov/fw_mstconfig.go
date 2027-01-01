@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,8 +28,9 @@ type Mstconfig struct {
 	// settings of the whole adapter.
 	perPort map[string]string
 	// portEnable returns the stored SR-IOV enable of a port that counts its own
-	// VFs, "" when unknown; nil without devlink. mstconfig does not show it.
-	portEnable func(pf *PF) string
+	// VFs, "" when the kernel has no devlink parameter for it; nil without
+	// devlink. mstconfig does not show it.
+	portEnable func(pf *PF) (string, error)
 }
 
 // lockdownFile is the lockdown file of new backends; tests point it at a
@@ -206,7 +208,7 @@ func (m *Mstconfig) readVFs(pf *PF, params []nvParam, want *FirmwareSettings, r 
 		if p := nv(SettingSRIOVEnabled, "SRIOV_EN"); p != nil {
 			next := nvBool(p.next)
 			if portNext != "" {
-				next = m.storedPortEnable(pf, next, portCurrent != "")
+				next = m.storedPortEnable(pf, next, portCurrent != "", *want.SRIOVEnabled)
 			}
 			r.Values.SRIOVEnabled, r.Active.SRIOVEnabled = boolPtr(next), boolPtr(nvBool(p.current))
 		}
@@ -222,9 +224,16 @@ func (m *Mstconfig) readVFs(pf *PF, params []nvParam, want *FirmwareSettings, r 
 // storedPortEnable returns the SR-IOV enable of a port that counts its own VFs.
 // devlink can turn only this port off, which SRIOV_EN (shared) does not show.
 // A kernel without the devlink parameter shows only the effect, after the reset.
-func (m *Mstconfig) storedPortEnable(pf *PF, shared string, active bool) string {
+// When the read fails, the value counts as drift from want: a port that is
+// stored as off must not pass as on.
+func (m *Mstconfig) storedPortEnable(pf *PF, shared string, active, want bool) string {
 	if m.portEnable != nil {
-		if v := m.portEnable(pf); v != "" {
+		v, err := m.portEnable(pf)
+		if err != nil {
+			slog.Warn("cannot read the stored SR-IOV enable of the port, treating it as drift", "interface", pf.Interface, "error", err)
+			return strconv.FormatBool(!want)
+		}
+		if v != "" {
 			return v
 		}
 	}

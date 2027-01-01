@@ -23,9 +23,9 @@ import (
 func DefaultBackends(log *slog.Logger) []FirmwareBackend {
 	cmd := nic.OSCommander{}
 	devlink, mst, mlx, intel := NewDevlinkParams(), NewMstconfig(cmd), NewMlxconfig(cmd), NewIntelFlags(log, cmd)
-	portEnable := func(pf *PF) string {
-		v, _ := devlink.permanent(pf, paramEnableSRIOV)
-		return v
+	portEnable := func(pf *PF) (string, error) {
+		s, _, err := devlink.vfState(pf.Bus, pf.PCIAddress)
+		return s.enabled, err
 	}
 	mst.portEnable, mlx.portEnable = portEnable, portEnable
 	if KernelLockdown() != "" {

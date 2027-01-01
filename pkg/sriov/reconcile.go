@@ -209,7 +209,7 @@ func (r *Reconciler) store(ctx context.Context, b FirmwareBackend, a Assignment,
 		for _, name := range drifted {
 			results[name] = [2]string{StatusFailed, fmt.Sprintf("%s apply: %v", b.Name(), err)}
 		}
-		return results, false
+		return results, needReboot && r.recordPartial(ctx, b, a, drifted)
 	}
 	after, err := b.Read(ctx, a.PF, want)
 	detail := "active now"
@@ -226,15 +226,37 @@ func (r *Reconciler) store(ctx context.Context, b FirmwareBackend, a Assignment,
 				b.Name(), getSetting(&after.Values, name))}
 		default:
 			if needReboot {
-				if jerr := r.Journal.Record(scopeKey(a.PF, name), name, wantValue); jerr != nil {
-					r.logger().Warn("SR-IOV journal", "error", jerr)
-				}
+				r.record(a.PF, name, wantValue)
 				reboot = true
 			}
 			results[name] = [2]string{StatusApplied, detail}
 		}
 	}
 	return results, reboot
+}
+
+// recordPartial records the settings that the NIC kept although the apply
+// failed, and reports whether there are any. They need the reboot too, and a
+// retry in this boot must not take them for a pending reset.
+func (r *Reconciler) recordPartial(ctx context.Context, b FirmwareBackend, a Assignment, drifted []string) (stored bool) {
+	want := &a.Profile.Firmware
+	after, err := b.Read(ctx, a.PF, want)
+	if err != nil {
+		return false
+	}
+	for _, name := range drifted {
+		if v := getSetting(want, name); getSetting(&after.Values, name) == v {
+			r.record(a.PF, name, v)
+			stored = true
+		}
+	}
+	return stored
+}
+
+func (r *Reconciler) record(pf *PF, name, value string) {
+	if err := r.Journal.Record(scopeKey(pf, name), name, value); err != nil {
+		r.logger().Warn("SR-IOV journal", "error", err)
+	}
 }
 
 // RaiseMaxVFs stores the VF limit n on every port whose stored limit is

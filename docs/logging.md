@@ -563,7 +563,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `step made no progress within its budget, stopping the watchdog keepalive; the hardware resets the host`: `budget`, `code`, `idle`, `reset_within`, `step`
 
-### WARN (411 messages)
+### WARN (412 messages)
 
 #### WARN `.`
 
@@ -1044,6 +1044,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `SR-IOV drift`: `detail`, `got`, `interface`, `level`, `onDrift`, `profile`, `setting`, `status`, `want`
 - `SR-IOV journal`: `error`
 - `SR-IOV runtime check deferred to a verify reboot`: `detail`, `interface`, `profile`
+- `cannot read the stored SR-IOV enable of the port, treating it as drift`: `error`, `interface`
 
 #### WARN `pkg/telemetry`
 
