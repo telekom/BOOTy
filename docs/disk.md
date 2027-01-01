@@ -570,12 +570,13 @@ same on a UEFI host whose EFI variables it cannot read
 does not know the state.
 
 Before the wipe, `check-secureboot-loader` fails with `BOOTY-EFI-014` when the
-layout has no `/boot/efi` partition, when the image has no signed loader, or
-when it is a qcow2 image, and with `BOOTY-EFI-017` when the `/boot/efi`
-partition is smaller than the ESP of the image. The limits are those of [A/B
-mode](ab-partitioning.md#secure-boot). A layout from
-`PARTITION_LAYOUT_IMAGE_PATH` is not checked: there BOOTy writes the whole
-image, with its ESP. Disk encryption has its own loader.
+layout has no `vfat` partition for `/boot/efi`, when the image has no signed
+loader, or when it is a qcow2 image, and with `BOOTY-EFI-017` when the
+`/boot/efi` partition is smaller than the ESP of the image. The limits are
+those of [A/B mode](ab-partitioning.md#secure-boot). It also refuses
+`PARTITION_LAYOUT_IMAGE_PATH` with `BOOTY-EFI-014`: BOOTy reads that layout
+only after the wipe, and does not copy the ESP of the image then. Disk
+encryption has its own loader.
 
 ### Data Mountpoints
 
