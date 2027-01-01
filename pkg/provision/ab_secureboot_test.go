@@ -107,6 +107,34 @@ func TestCheckABSecureBoot(t *testing.T) {
 	}
 }
 
+// A broken download is tried again, an image without a signed loader is not.
+func TestCheckSecureBootLoaderRetries(t *testing.T) {
+	withSecureBoot(t, true)
+	policy := DefaultPolicies["check-secureboot-loader"]
+	policy.InitialDelay, policy.MaxDelay = 0, 0
+	old := hasSignedBootLoader
+	t.Cleanup(func() { hasSignedBootLoader = old })
+	for _, tc := range []struct {
+		err      error
+		attempts int
+	}{
+		{errors.New("unexpected EOF"), 4},
+		{nil, 1},
+	} {
+		attempts := 0
+		hasSignedBootLoader = func(context.Context, string, []string, ...string) (bool, error) {
+			attempts++
+			return false, tc.err
+		}
+		o := newTestOrchestrator(t, abSecureBootConfig(false), &mockProvider{})
+		steps := o.provisionSteps()
+		step := steps[requireStepIndex(t, steps, "check-secureboot-loader")]
+		if err := WithRetry(context.Background(), step.Name, policy, step.Fn); err == nil || attempts != tc.attempts {
+			t.Fatalf("%v: %d attempts (err %v), want %d", tc.err, attempts, err, tc.attempts)
+		}
+	}
+}
+
 // The check must run before every step that changes the host.
 func TestCheckABSecureBootRunsBeforeChanges(t *testing.T) {
 	o := newTestOrchestrator(t, &config.MachineConfig{}, &mockProvider{})
