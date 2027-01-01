@@ -145,6 +145,9 @@ slot that was in use as `activeSlot`.
 If the power fails between these two steps, both slots can have the marker, and
 the firmware can start either of them. Both are still complete.
 
+If BOOTy cannot create the marker, for example because the active slot is full or
+read-only, the update stops. The target slot is unchanged.
+
 BOOTy does not write to the ESP here, unless the `grub.cfg` is empty or
 incomplete. It then replaces the file. FAT has no journal, so a power loss in
 exactly that moment can damage it again.
@@ -170,6 +173,27 @@ active slot.
 The kexec handoff has limits: it skips the firmware, so boot counting,
 `BootNext`, measured boot and firmware changes do not apply. See
 [kexec.md](kexec.md).
+
+Images that were made from one base image have the same file system UUID. The
+`grub.cfg` of a slot finds its root by this UUID, so GRUB could load the kernel
+of the other slot, or stop because that slot has no such kernel. If the UUIDs
+are equal, `check-filesystem` gives the new slot its own UUID (`tune2fs -U`).
+`update-grub` then writes the new UUID into `grub.cfg`. BOOTy changes a
+`grub.cfg` that the image already has, for images without `update-grub`.
+`/etc/fstab` and `root=` use the partition label.
+
+Limits:
+
+- This works only for ext2/3/4. With XFS and btrfs, BOOTy logs a warning and
+  both slots keep the UUID: a firmware boot can then load the kernel of the
+  other slot or stop in GRUB. Give each such image its own UUID.
+- BOOTy does not change the UUID in other files of the image: boot loader
+  entries and `grubenv` of RHEL-like systems, `/etc/kernel/cmdline`,
+  `/etc/crypttab`, or an initramfs with a built-in root UUID. Give each such
+  image its own UUID too.
+- `tune2fs` refuses some file systems, for example with the `stable_inodes`
+  feature or without an `e2fsck` run before. The upgrade then fails, and the
+  active slot still boots.
 
 Config validation rejects these combinations:
 

@@ -2845,7 +2845,10 @@ func (o *Orchestrator) resolveRootFromLayout(layout *config.PartitionLayout) err
 }
 
 func (o *Orchestrator) checkFilesystem(ctx context.Context) error {
-	return o.disk.CheckFilesystem(ctx, o.rootPartition)
+	if err := o.disk.CheckFilesystem(ctx, o.rootPartition); err != nil {
+		return err
+	}
+	return o.separateABSlotUUID(ctx)
 }
 
 func (o *Orchestrator) enableLVM(ctx context.Context) error {
@@ -3680,6 +3683,9 @@ func (o *Orchestrator) configureSerialConsole(_ context.Context) error {
 }
 
 func (o *Orchestrator) configureGRUB(ctx context.Context) error {
+	if err := o.replaceABSlotUUID(ctx); err != nil {
+		return err
+	}
 	return o.config.ConfigureGRUB(ctx, o.cfg)
 }
 

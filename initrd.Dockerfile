@@ -364,7 +364,7 @@ RUN apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 instal
 # only have base Debian libs and would report package-specific libs as
 # "not found", silently dropping them from the initramfs.
 RUN mkdir -p /tool-libs /tool-libs-full && \
-    ldd /sbin/mdadm /usr/sbin/wipefs /sbin/resize2fs /sbin/e2fsck \
+    ldd /sbin/mdadm /usr/sbin/wipefs /sbin/resize2fs /sbin/e2fsck /sbin/tune2fs \
         /usr/sbin/mkfs.ext4 /usr/sbin/mkfs.vfat /usr/sbin/mkfs.xfs \
         /usr/sbin/xfs_growfs /usr/sbin/xfs_repair \
         /usr/bin/btrfs /usr/sbin/parted /usr/sbin/sgdisk /usr/sbin/sfdisk \
@@ -387,7 +387,7 @@ RUN mkdir -p /tool-libs /tool-libs-full && \
 # ldd must run first (above) so dynamic-library resolution is not affected by stripping.
 # Shared libs in /tool-libs are intentionally NOT stripped — that can corrupt them.
 RUN strip --strip-all \
-    /sbin/mdadm /usr/sbin/wipefs /sbin/resize2fs /sbin/e2fsck \
+    /sbin/mdadm /usr/sbin/wipefs /sbin/resize2fs /sbin/e2fsck /sbin/tune2fs \
         /usr/sbin/mkfs.ext4 /usr/sbin/mkfs.vfat /usr/sbin/mkfs.xfs \
         /usr/sbin/xfs_growfs /usr/sbin/xfs_repair \
         /usr/bin/btrfs /usr/sbin/parted /usr/sbin/sgdisk /usr/sbin/sfdisk \
@@ -460,6 +460,7 @@ COPY --from=frr /usr/lib/frr/watchfrr sbin/watchfrr
 COPY --from=tools /sbin/mdadm sbin/mdadm
 COPY --from=tools /usr/sbin/wipefs bin/wipefs
 COPY --from=tools /sbin/resize2fs sbin/resize2fs
+COPY --from=tools /sbin/tune2fs sbin/tune2fs
 COPY --from=tools /sbin/e2fsck sbin/e2fsck
 COPY --from=tools /sbin/blkid sbin/blkid
 COPY --from=tools /usr/sbin/losetup bin/losetup
@@ -665,6 +666,7 @@ COPY --from=tools /sbin/e2fsck sbin/e2fsck
 COPY --from=tools /sbin/blkid sbin/blkid
 COPY --from=tools /usr/sbin/losetup bin/losetup
 COPY --from=tools /sbin/resize2fs sbin/resize2fs
+COPY --from=tools /sbin/tune2fs sbin/tune2fs
 COPY --from=tools /usr/sbin/mkfs.ext4 sbin/mkfs.ext4
 COPY --from=tools /usr/sbin/mkfs.vfat sbin/mkfs.vfat
 COPY --from=tools /usr/sbin/mkfs.xfs sbin/mkfs.xfs
@@ -743,6 +745,7 @@ COPY --from=sfdisk /util-linux/sfdisk.static bin/sfdisk
 COPY --from=tools /sbin/mdadm sbin/mdadm
 COPY --from=tools /usr/sbin/wipefs bin/wipefs
 COPY --from=tools /sbin/resize2fs sbin/resize2fs
+COPY --from=tools /sbin/tune2fs sbin/tune2fs
 COPY --from=tools /sbin/e2fsck sbin/e2fsck
 COPY --from=tools /sbin/blkid sbin/blkid
 COPY --from=tools /usr/sbin/losetup bin/losetup
