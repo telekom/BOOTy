@@ -22,7 +22,7 @@ import (
 )
 
 // raTestVeth creates the veth pair name/peer without DAD in a new network
-// namespace, both ends up.
+// namespace, both ends up with a usable link-local address.
 func raTestVeth(t *testing.T, name, peer string) {
 	t.Helper()
 	if os.Geteuid() != 0 {
@@ -43,6 +43,13 @@ func raTestVeth(t *testing.T, name, peer string) {
 		if err := netlink.LinkSetUp(l); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, n := range []string{name, peer} {
+		l, err := netlink.LinkByName(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the link-local address of "+n, func() bool { return raSource(l) != nil })
 	}
 }
 
@@ -92,14 +99,12 @@ func TestListenRSJoinsAllRouters(t *testing.T) {
 		_ = c.Close()
 		t.Fatal("rs-b0 is not in ff02::2")
 	}
+	sendICMPv6(t, "rs-p0", net.IPv6linklocalallrouters, []byte{133, 0, 0, 0, 0, 0, 0, 0})
 	got := false
-	for deadline := time.Now().Add(5 * time.Second); !got && time.Now().Before(deadline); {
-		sendICMPv6(t, "rs-p0", net.IPv6linklocalallrouters, []byte{133, 0, 0, 0, 0, 0, 0, 0})
-		select {
-		case <-rs:
-			got = true
-		case <-time.After(200 * time.Millisecond): // link-local address not ready
-		}
+	select {
+	case <-rs:
+		got = true
+	case <-time.After(5 * time.Second):
 	}
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
