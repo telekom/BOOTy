@@ -563,7 +563,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `step made no progress within its budget, stopping the watchdog keepalive; the hardware resets the host`: `budget`, `code`, `idle`, `reset_within`, `step`
 
-### WARN (405 messages)
+### WARN (407 messages)
 
 #### WARN `.`
 
@@ -953,6 +953,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `failed to report health checks`: `error`
 - `failed to save checkpoint`: `error`
 - `failed to unmount active A/B slot`: `error`, `mountpoint`
+- `failed to unmount read-only partition`: `device`, `error`, `mountpoint`
 - `failed to unmount shared data from earlier attempt`: `error`
 - `failed to unmount shared data seed target; leaving mountpoint intact`: `error`, `mountpoint`
 - `image format probe failed, retrying before destructive storage`: `attempt`, `error`, `url`
@@ -964,6 +965,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `no /boot/efi mountpoint found in partition layout; efi boot entry creation may be skipped`
 - `no /boot/grub on the root filesystem and no /boot entry in fstab`
 - `no EFI partition found, skipping EFI boot entry creation`
+- `no GRUB configuration of BOOTy on the EFI system partition, leaving the firmware boot path unchanged`: `partition`
 - `no serial console configured`: `baud`, `conflicts`, `device`, `reason`, `selectedBy`, `state`
 - `per-host kernel parameters not on the allow list of the UKI .cmdline: UKI_CMDLINE_POLICY=enforce, the default from the next minor release, refuses them`: `params`
 - `provisioning report not written to the target`: `error`, `path`
@@ -1063,7 +1065,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `progress resumed, petting the watchdog again`: `step`
 - `watchdog keepalive failed`: `error`
 
-### INFO (497 messages)
+### INFO (498 messages)
 
 #### INFO `.`
 
@@ -1580,6 +1582,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `sysext cosign signature verified`: `method`, `name`, `url`
 - `sysext layer loaded`: `mode`, `name`, `path`
 - `sysext provisioning enabled with no layers`
+- `the firmware starts the active A/B slot`: `marker`
 - `update-grub not found in the target, skipping like the legacy CAPRF provisioner`
 - `using configured deprovision disk`: `device`
 - `using configured disk device`: `device`

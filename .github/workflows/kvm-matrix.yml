@@ -176,6 +176,18 @@ jobs:
             test_regex: TestABPreserveExistingUpgradeKeepsActiveSlotAndWritesInactiveVM
             privileged: true
             setup: ""
+          # Firmware boots of an A/B host with BOOTy's own loader after updates
+          # a -> b -> a, after a repair and after a power cut in an update.
+          - scenario: ab-firmware-boot
+            qemu_extra: ""
+            test_tag: e2e
+            test_regex: "^TestABFirmwareBootReturnsToActiveSlotVM$"
+            go_timeout: 30m
+            privileged: true
+            setup: |
+              docker buildx build --platform linux/amd64 -f initrd.Dockerfile --target efi-fallback --load -t booty-efi-fallback .
+              docker run --rm --entrypoint cat booty-efi-fallback /out/BOOTX64.EFI > BOOTX64.EFI
+              echo "BOOTY_EFI_FALLBACK=${PWD}/BOOTX64.EFI" >> "${GITHUB_ENV}"
           - scenario: system-ab-preserve-existing
             qemu_extra: ""
             test_tag: e2e
