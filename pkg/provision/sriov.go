@@ -198,7 +198,7 @@ func (o *Orchestrator) setupMellanoxLockdown(ctx context.Context) (bool, error) 
 			return false, fmt.Errorf("discover ConnectX ports: %w", err)
 		}
 		pfs = slices.DeleteFunc(pfs, func(pf sriov.PF) bool {
-			return !legacyConnectXDeviceIDs["0x"+pf.DeviceID] || pf.LinkType != sriov.LinkTypeEthernet
+			return pf.VendorID != "15b3" || !legacyConnectXDeviceIDs["0x"+pf.DeviceID] || pf.LinkType != sriov.LinkTypeEthernet
 		})
 		return raiseMaxVFs(ctx, o.log, pfs, n)
 	}

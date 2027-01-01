@@ -256,10 +256,11 @@ func TestKernelRuntimeUsesTheNetworkConfig(t *testing.T) {
 // by the step itself.
 func TestSetupMellanoxUnderLockdown(t *testing.T) {
 	ports := []sriov.PF{
-		{Interface: "cx6dx", DeviceID: "101d", LinkType: "eth", TotalVFs: 8},
-		{Interface: "cx6dx-high", DeviceID: "101d", LinkType: "eth", TotalVFs: 64},
-		{Interface: "cx4lx", DeviceID: "1015", LinkType: "eth"},
-		{Interface: "cx6-ib", DeviceID: "101b", LinkType: "ib"},
+		{Interface: "cx6dx", VendorID: "15b3", DeviceID: "101d", LinkType: "eth", TotalVFs: 8},
+		{Interface: "cx6dx-high", VendorID: "15b3", DeviceID: "101d", LinkType: "eth", TotalVFs: 64},
+		{Interface: "cx4lx", VendorID: "15b3", DeviceID: "1015", LinkType: "eth"},
+		{Interface: "cx6-ib", VendorID: "15b3", DeviceID: "101b", LinkType: "ib"},
+		{Interface: "other-vendor", VendorID: "8086", DeviceID: "101d", LinkType: "eth"},
 	}
 	finding := func(status string) *sriov.Result {
 		return &sriov.Result{Findings: []sriov.Finding{{Status: sriov.StatusOK}, {Status: status}}}
@@ -275,13 +276,13 @@ func TestSetupMellanoxUnderLockdown(t *testing.T) {
 		wantErr   bool
 	}{
 		{"set without NUM_VFS", config.NumVFsModeSet, 0, nil, nil, 0, 0, false},
-		{"set", config.NumVFsModeSet, 16, &sriov.Result{Reboot: true}, nil, 16, 4, false},
+		{"set", config.NumVFsModeSet, 16, &sriov.Result{Reboot: true}, nil, 16, 5, false},
 		{"raise", config.NumVFsModeRaise, 0, &sriov.Result{Reboot: true}, nil, 32, 2, false},
 		{"raise half", config.NumVFsModeRaise, 0, &sriov.Result{Reboot: true}, errors.New("EIO"), 32, 2, true},
 		{"raise blocked", config.NumVFsModeRaise, 40, &sriov.Result{}, sriov.ErrFirmwareLockdown, 40, 2, true},
-		{"blocked", config.NumVFsModeSet, 16, finding(sriov.StatusFailed), sriov.ErrFirmwareLockdown, 16, 4, true},
-		{"pending reset", config.NumVFsModeSet, 16, finding(sriov.StatusPendingReset), errors.New("not compliant"), 16, 4, false},
-		{"no result", config.NumVFsModeSet, 16, nil, errors.New("discover"), 16, 4, true},
+		{"blocked", config.NumVFsModeSet, 16, finding(sriov.StatusFailed), sriov.ErrFirmwareLockdown, 16, 5, true},
+		{"pending reset", config.NumVFsModeSet, 16, finding(sriov.StatusPendingReset), errors.New("not compliant"), 16, 5, false},
+		{"no result", config.NumVFsModeSet, 16, nil, errors.New("discover"), 16, 5, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lockdown, discover, runner, raise := kernelLockdown, discoverSRIOV, numVFsRunner, raiseMaxVFs
