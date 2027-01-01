@@ -190,7 +190,7 @@ func TestCheckSecureBootLoaderUpgradeESP(t *testing.T) {
 
 	cfg.Provision.Disk.PartitionLayout = nil
 	cfg.Provision.Disk.Device = filepath.Join(esp, "missing")
-	if err := o.checkABSecureBoot(context.Background()); CodeOf(err) != "BOOTY-DSK-006" {
+	if err := o.checkSecureBootLoader(context.Background()); CodeOf(err) != "BOOTY-DSK-006" {
 		t.Fatalf("no disk: %v, code %q", err, CodeOf(err))
 	}
 }
