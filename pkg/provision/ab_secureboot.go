@@ -105,7 +105,7 @@ func (o *Orchestrator) checkUpgradeESP(ctx context.Context) error {
 	layout := o.cfg.Provision.Disk.PartitionLayout
 	defer func() { o.cfg.Provision.Disk.PartitionLayout = layout }()
 	if err := o.detectDisk(ctx); err != nil {
-		return err
+		return WithCode("detect-disk", err)
 	}
 	if err := o.ensureABPartitionLayout(); err != nil {
 		return err
@@ -116,12 +116,7 @@ func (o *Orchestrator) checkUpgradeESP(ctx context.Context) error {
 	if err := o.requireABSecureBootUpgrade(ctx); err != nil {
 		return err
 	}
-	return o.withWritablePartition(ctx, o.bootPartition, func(esp string) error {
-		if _, err := os.Stat(filepath.Join(esp, abTrialEnv)); os.IsNotExist(err) {
-			return nil
-		}
-		return writeABTrialFlag(esp, "0")
-	})
+	return o.disableABTrial(ctx)
 }
 
 // requireABSecureBootUpgrade fails before an upgrade changes the host when
@@ -185,8 +180,23 @@ func (o *Orchestrator) stageABTrial(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return o.withWritablePartition(ctx, o.bootPartition, func(esp string) error {
+	err = o.withWritablePartition(ctx, o.bootPartition, func(esp string) error {
 		return writeABTrial(esp, activeMarker, trialMarker)
+	})
+	if err != nil {
+		// The flag can be set already, for example when the unmount failed.
+		return errors.Join(err, o.disableABTrial(context.WithoutCancel(ctx)))
+	}
+	return nil
+}
+
+// disableABTrial clears the trial flag, if the ESP has one.
+func (o *Orchestrator) disableABTrial(ctx context.Context) error {
+	return o.withWritablePartition(ctx, o.bootPartition, func(esp string) error {
+		if _, err := os.Stat(filepath.Join(esp, abTrialEnv)); os.IsNotExist(err) {
+			return nil
+		}
+		return writeABTrialFlag(esp, "0")
 	})
 }
 
