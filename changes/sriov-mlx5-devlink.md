@@ -13,9 +13,10 @@ section: Behaviour changes in all modes
   section "Secure Boot and kernel lockdown" (#1032).
 - SR-IOV profiles for ConnectX NICs, with and without Secure Boot (#1032):
   `devlinkParams` no longer takes `enable_sriov` and `total_vfs`; use
-  `sriovEnabled` and `maxVFs`. A profile with both `nvConfig` `CQE_COMPRESSION`
-  and `devlinkParams` `cqe_compress_type` fails, also with equal values, because
-  they are the same setting; keep one of them.
+  `sriovEnabled` and `maxVFs`. `nvConfig` `CQE_COMPRESSION` and `devlinkParams`
+  `cqe_compress_type` are the same setting of the adapter: a profile with both, or
+  two profiles for the ports of one adapter, fail, also with equal values; keep
+  one of them.
 - Without Secure Boot, BOOTy still uses `mstconfig` first, and now understands
   an adapter with values per port. On Linux 6.18 or later it reads the enable of
   such a port through devlink (#1032).

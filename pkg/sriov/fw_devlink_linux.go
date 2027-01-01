@@ -22,16 +22,6 @@ const (
 	paramTotalVFs    = "total_vfs"
 )
 
-// nvDevlinkParams are the NVIDIA NV parameters that mlx5_core also offers as
-// a permanent devlink parameter. values are the devlink spellings of the NV
-// values 0, 1, ...; labels are the ones of mstconfig.
-var nvDevlinkParams = map[string]struct {
-	param          string
-	values, labels []string
-}{
-	"CQE_COMPRESSION": {"cqe_compress_type", []string{"balanced", "aggressive"}, []string{"BALANCED", "AGGRESSIVE"}},
-}
-
 // DevlinkParams is the firmware backend of the devlink parameters that the
 // NIC stores (configuration mode permanent): the generic enable_sriov and
 // total_vfs, the ones of nvDevlinkParams, and any driver parameter of
@@ -95,10 +85,6 @@ func (d *DevlinkParams) Read(_ context.Context, pf *PF, want *FirmwareSettings) 
 			unsupported(settingParamPrefix+s.Name, "use sriovEnabled and maxVFs for "+s.Name+" of mlx5")
 			continue
 		}
-		if nv := nvAlias(pf, want.NVConfig, s.Name); nv != "" {
-			unsupported(settingParamPrefix+s.Name, "the same setting as nvConfig "+nv+", which the profile sets too; keep one of them")
-			continue
-		}
 		if v, reason := d.permanent(pf, s.Name); reason != "" {
 			unsupported(settingParamPrefix+s.Name, reason)
 		} else {
@@ -106,17 +92,6 @@ func (d *DevlinkParams) Read(_ context.Context, pf *PF, want *FirmwareSettings) 
 		}
 	}
 	return r, nil
-}
-
-// nvAlias returns the NV parameter of the profile that is the same setting as
-// the devlink parameter, "" when there is none.
-func nvAlias(pf *PF, nvConfig []Setting, param string) string {
-	for _, s := range nvConfig {
-		if pf.Driver == driverMlx5 && nvDevlinkParams[s.Name].param == param {
-			return s.Name
-		}
-	}
-	return ""
 }
 
 // nvPermanent returns the stored value of an NV parameter that has a devlink

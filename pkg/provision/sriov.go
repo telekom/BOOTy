@@ -171,7 +171,7 @@ var numVFsRunner = func(cfg *sriov.Config, log *slog.Logger, discover func() ([]
 
 // raiseMaxVFs is NUM_VFS_MODE=raise under lockdown. Tests replace it.
 var raiseMaxVFs = func(ctx context.Context, log *slog.Logger, pfs []sriov.PF, n int) (bool, error) {
-	changed, err := sriov.RaiseMaxVFs(ctx, log, sriov.DefaultBackends(log), pfs, n)
+	changed, err := sriov.RaiseMaxVFs(ctx, log, sriov.DefaultBackends(log), &sriov.Journal{Path: sriov.DefaultJournalPath}, pfs, n)
 	if err != nil {
 		return changed, fmt.Errorf("raise the VF limit: %w", err)
 	}

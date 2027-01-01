@@ -1,6 +1,7 @@
 package sriov
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -124,7 +125,7 @@ func appendOnce(list []string, s string) []string {
 
 // lockdownBlocks reads every port before the first write and names a setting
 // that a profile with onDrift apply needs and that no backend can store, with
-// the reason. The run then fails anyway, so BOOTy stores nothing at all instead
+// the reason; a conflict between profiles counts too. The run then fails anyway, so BOOTy stores nothing at all instead
 // of half of the profiles. It is "" without a lockdown.
 func (r *Reconciler) lockdownBlocks(ctx context.Context, assignments []Assignment, conflicts map[string]string) string {
 	if KernelLockdown() == "" {
@@ -138,8 +139,8 @@ func (r *Reconciler) lockdownBlocks(ctx context.Context, assignments []Assignmen
 		findings := checkFirmware(a, view, conflicts, r.Journal)
 		for i := range findings {
 			f := &findings[i]
-			if !f.Compliant() && view.owner[f.Setting] == nil {
-				return fmt.Sprintf("%s of %s cannot be: %s", f.Setting, a.PF.Interface, view.notes[f.Setting])
+			if f.Status == StatusFailed || !f.Compliant() && view.owner[f.Setting] == nil {
+				return fmt.Sprintf("%s of %s cannot be: %s", f.Setting, a.PF.Interface, cmp.Or(view.notes[f.Setting], f.Detail))
 			}
 		}
 	}
@@ -262,10 +263,11 @@ func (r *Reconciler) record(pf *PF, name, value string) {
 // RaiseMaxVFs stores the VF limit n on every port whose stored limit is
 // lower (the active one, when no backend can read the stored one). It leaves
 // the SR-IOV enable as it is. Every port is read before the first write.
-// changed is also true when a write failed. A port that is on now but stored
+// changed is also true when a write failed, and when an earlier run of this boot
+// stored the limit (journal), because the reboot is still missing. A port that is on now but stored
 // as off fails: that is what a lost write-back of an earlier run looks like,
 // and the installed OS would get no VFs.
-func RaiseMaxVFs(ctx context.Context, log *slog.Logger, backends []FirmwareBackend, pfs []PF, n int) (changed bool, err error) {
+func RaiseMaxVFs(ctx context.Context, log *slog.Logger, backends []FirmwareBackend, journal *Journal, pfs []PF, n int) (changed bool, err error) {
 	on, want := true, &FirmwareSettings{MaxVFs: &n}
 	type target struct {
 		pf    *PF
@@ -276,27 +278,32 @@ func RaiseMaxVFs(ctx context.Context, log *slog.Logger, backends []FirmwareBacke
 		pf := &pfs[i]
 		view := readFirmware(ctx, backends, pf, &FirmwareSettings{MaxVFs: &n, SRIOVEnabled: &on}, ToolsOpenSource)
 		if pf.SRIOVCapable && view.stored[SettingSRIOVEnabled] == "false" {
-			return false, fmt.Errorf("SR-IOV of %s is on, but stored as off for the next reset, maybe after a failed change of the adapter; "+
+			return changed, fmt.Errorf("SR-IOV of %s is on, but stored as off for the next reset, maybe after a failed change of the adapter; "+
 				"set it with NUM_VFS_MODE=set or a profile with sriovEnabled", pf.Interface)
 		}
 		current := pf.TotalVFs
 		if s := view.stored[SettingMaxVFs]; s != "" {
 			if current, err = strconv.Atoi(s); err != nil {
-				return false, fmt.Errorf("VF limit of %s: %w", pf.Interface, err)
+				return changed, fmt.Errorf("VF limit of %s: %w", pf.Interface, err)
 			}
 		}
 		log.Info("VF limit of the ConnectX port", "interface", pf.Interface, "current", current, "target", n)
 		if current >= n {
+			changed = changed || journal.Has(scopeKey(pf, SettingMaxVFs), SettingMaxVFs, strconv.Itoa(current))
 			continue
 		}
 		owner := view.owner[SettingMaxVFs]
 		if owner == nil {
-			return false, fmt.Errorf("VF limit of %s: %s", pf.Interface, view.notes[SettingMaxVFs])
+			return changed, fmt.Errorf("VF limit of %s: %s", pf.Interface, view.notes[SettingMaxVFs])
 		}
 		targets = append(targets, target{pf, owner})
 	}
 	for _, t := range targets {
 		changed = true // also when Apply fails: it can have written
+		// Before the write: the entry counts only with the value in the NIC.
+		if err := journal.Record(scopeKey(t.pf, SettingMaxVFs), SettingMaxVFs, strconv.Itoa(n)); err != nil {
+			log.Warn("SR-IOV journal", "error", err)
+		}
 		if _, err := t.owner.Apply(ctx, t.pf, want); err != nil {
 			return changed, fmt.Errorf("VF limit of %s: %s: %w", t.pf.Interface, t.owner.Name(), err)
 		}

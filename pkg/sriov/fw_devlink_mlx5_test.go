@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -320,7 +321,7 @@ func TestRaiseMaxVFs(t *testing.T) {
 		p0, p1 := mlx5Ports()
 		p0.TotalVFs, p1.TotalVFs = 8, 8
 		p0.SRIOVCapable, p1.SRIOVCapable = n.shared.enabled, n.shared.enabled
-		return RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{n.backend(), NewMstconfig(&fakeCmd{})}, []PF{p0, p1}, limit)
+		return RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{n.backend(), NewMstconfig(&fakeCmd{})}, nil, []PF{p0, p1}, limit)
 	}
 	n := newMlx5NIC()
 	n.shared = mlx5VFs{true, 64} // stored, but not active
@@ -343,7 +344,7 @@ func TestRaiseMaxVFs(t *testing.T) {
 	p0.TotalVFs, p0.Devlink = 32, nil
 	cmd := &fakeCmd{err: map[string]error{queryCmd("mstconfig", p0.PCIAddress): errors.New("exit status 3")}}
 	for limit, want := range map[int]error{32: nil, 33: ErrFirmwareLockdown} {
-		_, err := RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{NewMstconfig(cmd)}, []PF{p0}, limit)
+		_, err := RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{NewMstconfig(cmd)}, nil, []PF{p0}, limit)
 		if (err != nil) != (want != nil) || (want != nil && !strings.Contains(err.Error(), lockdownCode)) {
 			t.Fatalf("limit %d: %v", limit, err)
 		}
@@ -389,7 +390,7 @@ func TestRaiseAfterHalfWrite(t *testing.T) {
 		n := newMlx5NIC()
 		p0, p1 := mlx5Ports()
 		raise := func() (bool, error) {
-			return RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{n.backend()}, []PF{p0, p1}, 32)
+			return RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{n.backend()}, nil, []PF{p0, p1}, 32)
 		}
 		n.setErr[failing] = unix.EIO
 		if changed, err := raise(); !errors.Is(err, unix.EIO) || !changed {
@@ -462,16 +463,57 @@ func TestMlx5PartialStore(t *testing.T) {
 }
 
 // TestMlx5SameSettingTwice: CQE_COMPRESSION and cqe_compress_type are one
-// setting, so a profile with both fails before the first write.
+// setting of the adapter. Both in one profile or on two ports fail without a
+// write, with and without lockdown.
 func TestMlx5SameSettingTwice(t *testing.T) {
+	p0, p1 := mlx5Ports()
+	nv := Profile{Name: "nv", Match: Match{Interface: p0.Interface}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{
+		NVConfig: []Setting{{"CQE_COMPRESSION", "1"}}}}
+	raw := Profile{Name: "raw", Match: Match{Interface: p1.Interface}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{
+		DevlinkParams: []Setting{{"cqe_compress_type", "balanced"}}}}
+	both, other := nv, raw
+	both.Firmware.DevlinkParams = raw.Firmware.DevlinkParams
+	other.Name, other.Match = "other", nv.Match
+	other.Firmware.DevlinkParams = []Setting{{"cqe_compress_type", "aggressive"}}
+	check := func(t *testing.T) {
+		for want, profiles := range map[string][]Profile{
+			"are the same setting of 0000:3b:00; keep one of them": {both},
+			"nvConfig.CQE_COMPRESSION (profile nv)":                {nv, raw},
+			"belongs to the whole adapter":                         {other, raw},
+		} {
+			n := newMlx5NIC()
+			res, _, err := runReconcile(t, &Config{Profiles: profiles}, []PF{p0, p1}, n.backend())
+			if err == nil || !strings.Contains(err.Error(), want) || res.Reboot || len(n.sets) != 0 || n.compress != "balanced" {
+				t.Fatalf("%s: %v sets %v", want, err, n.sets)
+			}
+		}
+	}
+	t.Run("no lockdown", check)
 	lockKernel(t)
+	t.Run("lockdown", check)
+}
+
+// TestRaiseResume: a new run in the same boot finds the raised limit stored,
+// but not active, and must still ask for the reboot. A limit that was high
+// before does not.
+func TestRaiseResume(t *testing.T) {
+	lockKernel(t)
+	path := filepath.Join(t.TempDir(), "journal.json")
 	n := newMlx5NIC()
-	p0, _ := mlx5Ports()
-	p := Profile{Name: "p", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{
-		NVConfig: []Setting{{"CQE_COMPRESSION", "1"}}, DevlinkParams: []Setting{{"cqe_compress_type", "balanced"}}}}
-	if _, _, err := runReconcile(t, &Config{Profiles: []Profile{p}}, []PF{p0}, n.backend()); err == nil ||
-		!strings.Contains(err.Error(), "keep one of them") || len(n.sets) != 0 || n.compress != "balanced" {
-		t.Fatalf("%v sets %v", err, n.sets)
+	p0, p1 := mlx5Ports()
+	raise := func(limit int) (bool, error) {
+		return RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{n.backend()}, &Journal{Path: path}, []PF{p0, p1}, limit)
+	}
+	if changed, err := raise(8); err != nil || changed {
+		t.Fatalf("stored before: %v %v", changed, err)
+	}
+	for run := range 2 {
+		if changed, err := raise(32); err != nil || !changed {
+			t.Fatalf("run %d: %v %v", run, changed, err)
+		}
+	}
+	if want := []string{"0 enable_sriov=true", "0 total_vfs=32"}; len(n.sets) != 6 || !reflect.DeepEqual(n.sets[:2], want) {
+		t.Fatalf("sets %v", n.sets)
 	}
 }
 
@@ -516,7 +558,7 @@ func TestRestoreOtherPort(t *testing.T) {
 	lockKernel(t)
 	p0, p1 := mlx5Ports()
 	raise := func(b *DevlinkParams) error {
-		_, err := RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{b}, []PF{p0, p1}, 32)
+		_, err := RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{b}, nil, []PF{p0, p1}, 32)
 		return err
 	}
 	const port1 = "0000:3b:00.1"

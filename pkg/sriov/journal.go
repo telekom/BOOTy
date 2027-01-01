@@ -93,10 +93,19 @@ func (j *Journal) Record(scope, setting, value string) error {
 
 // adapterScoped reports whether a firmware setting belongs to the whole
 // adapter: the NV configuration of a ConnectX (SR-IOV enable, VF limit and
-// the other NV parameters) and the SR-IOV enable in a Broadcom NVM. The
-// link type, the Intel private flags and devlink parameters are per port.
+// the other NV parameters, also under their devlink name) and the SR-IOV enable
+// in a Broadcom NVM. The link type, the Intel private flags and the other
+// devlink parameters are per port.
 func adapterScoped(setting string) bool {
-	return setting == SettingSRIOVEnabled || setting == SettingMaxVFs || strings.HasPrefix(setting, settingNVPrefix)
+	if setting == SettingSRIOVEnabled || setting == SettingMaxVFs || strings.HasPrefix(setting, settingNVPrefix) {
+		return true
+	}
+	for _, p := range nvDevlinkParams {
+		if setting == settingParamPrefix+p.param {
+			return true
+		}
+	}
+	return false
 }
 
 // scopeKey names the adapter or the port that a setting belongs to.
@@ -105,6 +114,16 @@ func scopeKey(pf *PF, setting string) string {
 		return "adapter " + adapterKey(pf)
 	}
 	return "port " + portKey(pf)
+}
+
+// nvDevlinkParams are the NVIDIA NV parameters that mlx5_core also offers as
+// a permanent devlink parameter. values are the devlink spellings of the NV
+// values 0, 1, ...; labels are the ones of mstconfig.
+var nvDevlinkParams = map[string]struct {
+	param          string
+	values, labels []string
+}{
+	"CQE_COMPRESSION": {"cqe_compress_type", []string{"balanced", "aggressive"}, []string{"BALANCED", "AGGRESSIVE"}},
 }
 
 // adapterConflicts finds the adapter-wide settings that profiles of ports
@@ -132,5 +151,33 @@ func adapterConflicts(assignments []Assignment) map[string]string {
 			}
 		}
 	}
+	aliasConflicts(assignments, out)
 	return out
+}
+
+// aliasConflicts adds the settings that the ports of an mlx5 adapter want both
+// as NV parameter and as devlink parameter. Also equal values conflict: the
+// profiles have to name one owner.
+func aliasConflicts(assignments []Assignment, out map[string]string) {
+	nv := map[string]string{} // conflict key of the devlink name: profile
+	for _, a := range assignments {
+		for _, s := range a.Profile.Firmware.NVConfig {
+			if p, ok := nvDevlinkParams[s.Name]; ok && a.PF.Driver == driverMlx5 {
+				nv[scopeKey(a.PF, settingNVPrefix+s.Name)+"|"+settingParamPrefix+p.param] = a.Profile.Name
+			}
+		}
+	}
+	for _, a := range assignments {
+		for name, p := range nvDevlinkParams {
+			param := settingParamPrefix + p.param
+			scope := scopeKey(a.PF, param)
+			profile, ok := nv[scope+"|"+param]
+			if !ok || settingValue(a.Profile.Firmware.DevlinkParams, p.param) == "" {
+				continue
+			}
+			msg := fmt.Sprintf("nvConfig.%s (profile %s) and %s (profile %s) are the same setting of %s; keep one of them",
+				name, profile, param, a.Profile.Name, strings.TrimPrefix(scope, "adapter "))
+			out[scope+"|"+param], out[scope+"|"+settingNVPrefix+name] = msg, msg
+		}
+	}
 }

@@ -266,7 +266,8 @@ mlx5 stores the VF settings per port through devlink, unlike mstconfig:
 - `devlinkParams` does not take `enable_sriov` and `total_vfs` for mlx5, because
   a plain write would change the other ports. Use `sriovEnabled` and `maxVFs`.
   `nvConfig` `CQE_COMPRESSION` and `devlinkParams` `cqe_compress_type` are the
-  same setting: a profile with both fails.
+  same setting of the adapter: a profile with both, or profiles of two ports of
+  one adapter, fail.
 - After that the firmware ignores `NUM_OF_VFS`. The mstconfig backend reads
   `PF_NUM_OF_VF` then, so a profile gives the same findings with and without
   Secure Boot. mstconfig does not show the enable of a single port, so BOOTy
