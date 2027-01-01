@@ -33,6 +33,9 @@ func (c *recordingCmd) CombinedOutput(ctx context.Context, cmd string, args ...s
 // lockdown, the modules, mstconfig and mdadm are the real ones of the image.
 // QEMU has no ConnectX NIC, so the devlink parameters come from the fake.
 func TestLockdownGuest(t *testing.T) {
+	if os.Getpid() != 1 { // it mounts over /run and /tmp, writes to disks and powers off
+		t.Skip("runs only as PID 1 of the test guest")
+	}
 	mountGuest(t)
 	loadGuestModules(t)
 	lockdownFile = DefaultLockdownPath
