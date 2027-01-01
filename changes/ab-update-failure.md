@@ -9,6 +9,8 @@ section: Behaviour changes in all modes
   its own file system UUID, for example with a new `mkfs` or with
   `xfs_admin -U generate` or `btrfstune -u`. Every failure of this step now clears the target
   slot, because GRUB could start it instead of the active slot (#1041).
+- An A/B upgrade fails when `/boot/grub/grub.cfg` of the image is a symlink that
+  leads nowhere or to the ESP (#1041).
 - An A/B upgrade also repairs the firmware boot path when the `grub.cfg` on the
   ESP is cut off at any point, or when the marker in the active slot is not a
   file (#1041).

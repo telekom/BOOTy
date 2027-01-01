@@ -95,14 +95,37 @@ func (o *Orchestrator) replaceABSlotUUID(ctx context.Context) error {
 	if !bytes.Contains(text, []byte(active)) {
 		return nil
 	}
-	// The ESP is mounted at /boot/efi. What is there starts the active slot.
-	if same, err := sameFileSystem(path, o.config.rootDir); err != nil {
-		return err
-	} else if !same {
-		return fmt.Errorf("grub.cfg of the image links to %s, which is not in the target slot", path)
-	}
 	if err := writeFileAtomic(path, bytes.ReplaceAll(text, []byte(active), []byte(target)), info.Mode().Perm()); err != nil {
 		return fmt.Errorf("write grub.cfg of the target slot: %w", err)
+	}
+	return nil
+}
+
+// requireGRUBConfigInSlot refuses an upgrade whose grub.cfg is not in the
+// target slot because of a symlink in the image. The ESP is mounted at
+// /boot/efi and starts the active slot; update-grub, or BOOTy, would write
+// the menu of the new slot there. It writes next to grub.cfg first, so the
+// directory counts too.
+func (o *Orchestrator) requireGRUBConfigInSlot() error {
+	file, err := o.config.targetPath("/boot/grub/grub.cfg")
+	if err != nil {
+		return fmt.Errorf("grub.cfg of the target slot: %w", err)
+	}
+	paths := []string{filepath.Dir(file)}
+	target, _, err := o.config.targetFile("/boot/grub/grub.cfg")
+	if err == nil {
+		paths = append(paths, target)
+	} else if !os.IsNotExist(err) { // update-grub writes a missing one
+		return fmt.Errorf("grub.cfg of the target slot: %w", err)
+	}
+	for _, path := range paths {
+		same, err := sameFileSystem(path, o.config.rootDir)
+		if err != nil {
+			return err
+		}
+		if !same {
+			return fmt.Errorf("a symlink of the image puts grub.cfg at %s, which is not in the target slot", path)
+		}
 	}
 	return nil
 }
@@ -141,7 +164,13 @@ func (c *Configurator) targetFile(imagePath string) (path string, info os.FileIn
 			return "", nil, fmt.Errorf("%s is not a file: %w", imagePath, err)
 		}
 		if !filepath.IsAbs(link) {
-			link = filepath.Join(filepath.Dir(imagePath), link)
+			// The directory can be a symlink too. targetPath checked it.
+			dir, err1 := filepath.EvalSymlinks(filepath.Dir(path))
+			root, err2 := filepath.EvalSymlinks(c.rootDir)
+			if err := errors.Join(err1, err2); err != nil {
+				return "", nil, fmt.Errorf("directory of %s: %w", imagePath, err)
+			}
+			link = strings.TrimPrefix(dir, root) + "/" + link
 		}
 		imagePath = link
 	}

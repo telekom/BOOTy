@@ -236,11 +236,12 @@ Images that were made from one base image have the same file system UUID. The
 `grub.cfg` of a slot finds its root by this UUID, so GRUB could load the kernel
 of the other slot, or stop because that slot has no such kernel. If the UUIDs
 are equal, `stream-image` checks the new slot with `e2fsck` after the write and
-gives it its own UUID (`tune2fs -U`). `update-grub` then writes the new UUID into
-`grub.cfg`. BOOTy changes a `grub.cfg` that the image already has, for images
-without `update-grub`. It follows a symlink to another file in the image. The
-upgrade fails when the link leads nowhere, or to the ESP and the file there has
-the UUID of the active slot. `/etc/fstab` and `root=` use the partition label.
+gives it its own UUID (`tune2fs -U`). `update-grub` then writes the new UUID
+into `grub.cfg`. BOOTy changes a `grub.cfg` that the image already has, for
+images without `update-grub`. It follows a symlink to another file in the image.
+The upgrade always fails, also with different UUIDs, when a symlink leads
+nowhere or puts `grub.cfg` on the ESP, because the ESP starts the active slot.
+`/etc/fstab` and `root=` use the partition label.
 
 Limits:
 

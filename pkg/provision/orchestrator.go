@@ -3702,6 +3702,11 @@ func (o *Orchestrator) configureSerialConsole(_ context.Context) error {
 }
 
 func (o *Orchestrator) configureGRUB(ctx context.Context) error {
+	if o.shouldPreserveABBootEntries() {
+		if err := o.requireGRUBConfigInSlot(); err != nil {
+			return err
+		}
+	}
 	if err := o.replaceABSlotUUID(ctx); err != nil {
 		return err
 	}

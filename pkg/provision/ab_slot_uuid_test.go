@@ -170,6 +170,26 @@ func TestABSlotUUIDWithoutUUID(t *testing.T) {
 	}
 }
 
+// The link counts from the real directory: /boot/grub is a symlink too.
+func TestTargetFileInLinkedDirectory(t *testing.T) {
+	c := newTestConfigurator(t, newMockCommander())
+	mustMkdir(t, filepath.Join(c.rootDir, "boot"), 0o755)
+	mustMkdir(t, filepath.Join(c.rootDir, "usr/lib/grub"), 0o755)
+	writeFile(t, filepath.Join(c.rootDir, "usr/lib/image.cfg"), "right")
+	writeFile(t, filepath.Join(c.rootDir, "boot/image.cfg"), "wrong")
+	if err := errors.Join(os.Symlink("../usr/lib/grub", filepath.Join(c.rootDir, "boot/grub")),
+		os.Symlink("../image.cfg", filepath.Join(c.rootDir, "usr/lib/grub/grub.cfg"))); err != nil {
+		t.Fatal(err)
+	}
+	path, _, err := c.targetFile("/boot/grub/grub.cfg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "right" {
+		t.Fatalf("%s = %q, %v", path, got, err)
+	}
+}
+
 // An active slot that blkid cannot read stops the upgrade before the target
 // slot is erased.
 func TestABActiveSlotUUIDIsReadBeforeTheErase(t *testing.T) {
@@ -204,33 +224,45 @@ func TestABActiveSlotUUIDIsReadBeforeTheErase(t *testing.T) {
 	}
 }
 
-// A grub.cfg that links to the ESP belongs to both slots. With the UUID of
-// the new slot in it, the firmware could start that one.
-func TestReplaceABSlotUUIDLeavesESPAlone(t *testing.T) {
-	const image = "9a3e62be-0000-4000-8000-000000000001"
+// What is on the ESP starts the active slot. No upgrade may write the menu
+// of the new slot there, whatever the UUIDs are.
+func TestUpgradeRefusesGRUBConfigOutsideSlot(t *testing.T) {
 	old := sameFileSystem
-	sameFileSystem = func(a, _ string) (bool, error) { return !strings.Contains(a, "/boot/efi/"), nil }
+	sameFileSystem = func(a, _ string) (bool, error) {
+		path, err := filepath.EvalSymlinks(a)
+		return !strings.Contains(path+"/", "/boot/efi/"), err
+	}
 	t.Cleanup(func() { sameFileSystem = old })
-	for text, wantErr := range map[string]bool{"search --fs-uuid " + image + "\n": true, "distribution\n": false} {
-		cmd := &slotUUIDCommander{mockCommander: newMockCommander(), uuids: map[string]string{"/dev/sda2": image, "/dev/sda3": abSlotUUID(image)}}
-		o := newSlotUUIDOrchestrator(t, abSecureBootConfig(true), cmd)
-		file := filepath.Join(o.config.rootDir, "boot/efi/EFI/ubuntu/grub.cfg")
-		mustMkdir(t, filepath.Dir(file), 0o755)
-		mustMkdir(t, filepath.Join(o.config.rootDir, "boot/grub"), 0o755)
-		writeFile(t, file, text)
-		if err := os.Symlink("../efi/EFI/ubuntu/grub.cfg", filepath.Join(o.config.rootDir, "boot/grub/grub.cfg")); err != nil {
-			t.Fatal(err)
-		}
-		before, err := os.Stat(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := o.replaceABSlotUUID(context.Background()); (err != nil) != wantErr {
-			t.Errorf("%q: err = %v", text, err)
-		}
-		if after, err := os.Stat(file); err != nil || !os.SameFile(before, after) {
-			t.Errorf("%q: the file on the ESP was replaced (%v)", text, err)
-		}
+	for _, tc := range []struct {
+		name, link, to string // link below /boot
+		wantErr        bool
+	}{
+		{name: "no link"},
+		{name: "link in the slot", link: "grub/grub.cfg", to: "../slot.cfg"},
+		{name: "file on the ESP", link: "grub/grub.cfg", to: "../efi/EFI/ubuntu/grub.cfg", wantErr: true},
+		{name: "missing file on the ESP", link: "grub/grub.cfg", to: "../efi/new.cfg", wantErr: true},
+		{name: "directory on the ESP", link: "grub", to: "efi/EFI", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, cmd := newTestOrchestratorWithCommander(t, abSecureBootConfig(true), &mockProvider{})
+			o.targetDisk, o.rootPartition = "/dev/sda", "/dev/sda3"
+			boot := filepath.Join(o.config.rootDir, "boot")
+			mustMkdir(t, filepath.Join(boot, "efi/EFI/ubuntu"), 0o755)
+			writeFile(t, filepath.Join(boot, "efi/EFI/ubuntu/grub.cfg"), "distribution\n")
+			writeFile(t, filepath.Join(boot, "slot.cfg"), "menu\n")
+			if tc.link != "" {
+				mustMkdir(t, filepath.Dir(filepath.Join(boot, tc.link)), 0o755)
+				if err := os.Symlink(tc.to, filepath.Join(boot, tc.link)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := o.configureGRUB(context.Background()); (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want an error: %v", err, tc.wantErr)
+			}
+			if hasCommandName(cmd.calls, "chroot") == tc.wantErr {
+				t.Fatalf("calls = %v, want update-grub: %v", cmd.calls, !tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -275,6 +307,15 @@ func TestReplaceABSlotUUID(t *testing.T) {
 			}
 			if info, err := os.Lstat(filepath.Join(root, "boot/grub/grub.cfg")); err != nil || info.Mode().IsRegular() {
 				t.Fatalf("grub.cfg is no link any more (%v)", err)
+			}
+			if tc.wantErr {
+				return
+			}
+			before, err1 := os.Stat(filepath.Join(root, tc.file))
+			err2 := o.replaceABSlotUUID(context.Background())
+			after, err3 := os.Stat(filepath.Join(root, tc.file))
+			if err := errors.Join(err1, err2, err3); err != nil || !os.SameFile(before, after) {
+				t.Fatalf("a second run without a change wrote the file again (%v)", err)
 			}
 		})
 	}
