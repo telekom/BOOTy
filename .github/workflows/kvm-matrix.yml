@@ -576,9 +576,9 @@ jobs:
           - scenario: ab-secureboot-ubuntu-24.04
             qemu_extra: ""
             test_tag: e2e
-            test_regex: "^TestABSecureBoot"
-            go_timeout: 60m
-            timeout_minutes: 85
+            test_regex: "^Test[AP].*SecureBoot"
+            go_timeout: 90m
+            timeout_minutes: 115
             privileged: true
             ovmf_code: /usr/share/OVMF/OVMF_CODE_4M.secboot.fd
             mirror_os_image: ubuntu-24.04-server-cloudimg-amd64.img

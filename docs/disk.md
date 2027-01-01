@@ -556,11 +556,27 @@ read-only root. An image `/etc` or `/etc/fstab` that is an absolute symlink or
 a symlink out of the root fails in `write-fstab`. This also applies to A/B
 mode.
 
-BOOTy writes only the image root into the layout; the ESP of the image is
-not copied. `install-efi-fallback` puts BOOTy's removable fallback loader
+With Secure Boot off, BOOTy writes only the image root into the layout; the ESP
+of the image is not copied. `install-efi-fallback` puts BOOTy's removable fallback loader
 (`EFI/BOOT/BOOTX64.EFI` or `BOOTAA64.EFI`, with a `grub.cfg` that loads the
 GRUB configuration of the root) on the new ESP, as in A/B mode, and
-`create-efi-boot-entry` points the firmware at it.
+`create-efi-boot-entry` points the firmware at it. This loader has no signature.
+
+With Secure Boot on, or with `SECUREBOOT_REENABLE=true`, BOOTy also copies the
+ESP of the image into the `/boot/efi` partition of the layout, and starts the
+root through the shim and GRUB of Ubuntu or Debian that it has. BOOTy does the
+same on a UEFI host whose EFI variables it cannot read
+(`EFI_BOOT_ENTRY_REQUIRED=false`), even if Secure Boot is off there, because it
+does not know the state.
+
+Before the wipe, `check-secureboot-loader` fails with `BOOTY-EFI-014` when the
+layout has no `vfat` partition for `/boot/efi`, when the image has no signed
+loader, or when it is a qcow2 image, and with `BOOTY-EFI-017` when the
+`/boot/efi` partition is smaller than the ESP of the image. The limits are
+those of [A/B mode](ab-partitioning.md#secure-boot). It also refuses
+`PARTITION_LAYOUT_IMAGE_PATH` with `BOOTY-EFI-014`: BOOTy reads that layout
+only after the wipe, and does not copy the ESP of the image then. Disk
+encryption has its own loader.
 
 ### Data Mountpoints
 

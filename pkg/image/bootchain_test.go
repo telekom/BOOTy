@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/telekom/BOOTy/pkg/watchdog"
@@ -55,11 +56,18 @@ func TestInspectBootPartitionReportsProgress(t *testing.T) {
 	oldInterval := progressTickInterval
 	progressTickInterval = time.Millisecond
 	t.Cleanup(func() { progressTickInterval = oldInterval })
-	p := &progressCounter{}
-	watchdog.Activate(p)
 	t.Cleanup(func() { watchdog.Activate(nil) })
-	if err := inspectBootPartition(t.Context(), &waitingReader{Reader: bytes.NewReader(testGPTImage(t)), p: p}, func(string) error { return nil }); err != nil {
-		t.Fatal(err)
+	for name, read := range map[string]func(io.Reader) error{
+		"inspect": func(r io.Reader) error {
+			return inspectBootPartition(t.Context(), r, func(string) error { return nil })
+		},
+		"size": func(r io.Reader) error { _, err := efiPartitionSize(r); return err },
+	} {
+		p := &progressCounter{}
+		watchdog.Activate(p)
+		if err := read(&waitingReader{Reader: iotest.HalfReader(bytes.NewReader(testGPTImage(t))), p: p}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 
@@ -94,5 +102,20 @@ func TestInspectBootPartition(t *testing.T) {
 	}
 	if err := inspectBootPartition(t.Context(), bytes.NewReader(raw[:len(raw)/4]), fail); err == nil {
 		t.Fatal("a truncated image must fail")
+	}
+}
+
+func TestEFIPartitionSize(t *testing.T) {
+	raw := testGPTImage(t)
+	parts, err := parseGPTPartitions(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	esp, _ := selectSourceBootPartition(parts)
+	if got, err := efiPartitionSize(bytes.NewReader(raw)); err != nil || got == 0 || got != esp.Size*gptSectorSize {
+		t.Fatalf("efiPartitionSize = %d, %v; want %d sectors", got, err, esp.Size)
+	}
+	if got, err := efiPartitionSize(bytes.NewReader(make([]byte, 4096))); err != nil || got != 0 {
+		t.Fatalf("image without partitions = %d, %v", got, err)
 	}
 }

@@ -34,6 +34,40 @@ func InspectBootPartition(ctx context.Context, url string, inspect func(dir stri
 	return inspectBootPartition(ctx, src, inspect)
 }
 
+// EFIPartitionSize returns the size in bytes of the EFI system partition of
+// the image at url. It is 0 for an image without one, and for qcow2, whose
+// partition table is not at the start. It reads only the partition table.
+func EFIPartitionSize(ctx context.Context, url string) (int64, error) {
+	src, cleanup, format, err := openAndDecompress(ctx, url, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer cleanup()
+	if format == FormatQCOW2 {
+		return 0, nil
+	}
+	return efiPartitionSize(src)
+}
+
+func efiPartitionSize(src io.Reader) (int64, error) {
+	counter := &WriteCounter{}
+	defer startProgressTicker(counter)()
+	src = io.TeeReader(src, counter)
+	prefix, err := readStreamPrefix(src, streamABPrefixBytes)
+	if err != nil {
+		return 0, err
+	}
+	parts, err := parseStreamPartitions(prefix)
+	if errors.Is(err, errNoPartitionTable) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	esp, _ := selectSourceBootPartition(parts)
+	return esp.Size * gptSectorSize, nil
+}
+
 func inspectBootPartition(ctx context.Context, src io.Reader, inspect func(dir string) error) error {
 	// The partition can be gigabytes into the image: report watchdog progress.
 	counter := &WriteCounter{}
