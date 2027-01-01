@@ -289,14 +289,18 @@ same resolution:
     family with `PEER_CAP_RESTART_AF_RCV`) apply that rule only to a peer
     that sent graceful restart AFI/SAFI tuples. The leaves are
     helper-only, so since the fork tag booty.18 GoBGP handles their late
-    connection as a collision and closes it. FRR 10.3.1 advertises GR
-    families with the F bit clear and LLGR families with F=1 but stale
-    time zero; upstream v4.11 accepted those tuples and dropped the
+    connection as a collision and closes it. A helper-only
+    FRR sends the GR capability without families
+    (`bgp_peer_send_gr_capability`) and LLGR families with stale time
+    zero; upstream v4.11 counted those LLGR families and dropped the
     session again. Since v4.12.0 upstream counts an LLGR family only with
     a nonzero stale time (b2abcabb,
-    [osrg/gobgp#3894](https://github.com/osrg/gobgp/issues/3894)), which
-    replaces the check of the F bit in the fork tags v4.11.0-booty.5 and
-    booty.6. The production template lab with the option on has not been
+    [osrg/gobgp#3894](https://github.com/osrg/gobgp/issues/3894)). A leaf
+    with full graceful restart (`bgp graceful-restart`) lists families in
+    the GR capability, and GoBGP takes its new connection as a restart
+    whatever the F bit says, like FRR. The fork tags v4.11.0-booty.5 and
+    booty.6 did so only when the F bit of the new OPEN was set. The
+    production template lab with the option on has not been
     run again since. Without the option
     the leaf's connection usually arrives first, and the lab passed 10 of
     10 jobs. The peer restart above stays:
@@ -721,7 +725,7 @@ Fork patches that upstream has, so the fork dropped them:
 | A NOTIFICATION as the first message on the leaf's connection in OpenSent: go on with BOOTy's own connection (booty.8) | db3c9280: when only the other connection failed, the FSM leaves Idle at once and takes its own connection |
 | The outgoing connection manager is in OpenSent before its OPEN goes out (part of booty.11); it stops when the session is Established (part of booty.12) | b9438d5e and 9be7565d |
 | Take a new connection from a restarting peer, only from a peer that sent graceful restart AFI/SAFI tuples in the current session (booty.18, booty.19) | 3eef7645 ([osrg/gobgp#3745](https://github.com/osrg/gobgp/issues/3745)), with the graceful restart Helper state machine (v4.11.0) |
-| The late connection of a helper-only FRR leaf (GR F=0, LLGR F=1 and stale time 0) is a collision, not a restart; the fork read the new OPEN and checked its F bit (v4.11.0-booty.5) | b2abcabb (v4.12.0, [osrg/gobgp#3894](https://github.com/osrg/gobgp/issues/3894)): LLGR families count only with a nonzero stale time. RFC 4724 section 5 and FRR do not look at the F bit of the new OPEN either |
+| The late connection of a helper-only FRR leaf (GR capability without families, LLGR families with stale time 0) is a collision, not a restart; the fork read the new OPEN and checked its F bit (v4.11.0-booty.5) | b2abcabb (v4.12.0, [osrg/gobgp#3894](https://github.com/osrg/gobgp/issues/3894)): LLGR families count only with a nonzero stale time. Not the same rule: a new connection from a peer that negotiated families in the GR capability is a restart also with F=0, as in RFC 4724 section 5 and FRR |
 | No dial in OpenConfirm and Established (RFC 4271 section 8.2.2) (booty.12, booty.13) | 665dd944 (v4.12.0, [osrg/gobgp#3898](https://github.com/osrg/gobgp/issues/3898)) |
 | Discard EVPN NLRIs of unknown route types ([osrg/gobgp#3742](https://github.com/osrg/gobgp/issues/3742)) | 97833030 (v4.11.0), same behaviour |
 | Decode the EVPN ARP/ND extended community (RFC 9047, [osrg/gobgp#3746](https://github.com/osrg/gobgp/issues/3746)) | 40650d96 (v4.12.0), same API |
