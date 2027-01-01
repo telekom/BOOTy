@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/telekom/BOOTy/pkg/abslot"
 	"github.com/telekom/BOOTy/pkg/config"
 	"github.com/telekom/BOOTy/pkg/image"
 )
@@ -22,11 +23,6 @@ import (
 const (
 	// targetESP is the mountpoint of the ESP in the target root.
 	targetESP = "/boot/efi"
-	// abTrialEnv is the GRUB environment block on the ESP that starts a new
-	// slot once.
-	abTrialEnv = "/EFI/BOOT/booty-ab.env"
-	// grubEnvSize is the fixed size of a GRUB environment block.
-	grubEnvSize = 1024
 )
 
 // errNoSignedLoader is the refusal of a run with Secure Boot on that would
@@ -78,6 +74,12 @@ func (o *Orchestrator) checkSecureBootLoader(ctx context.Context) error {
 	if err := o.checkLayoutESP(); err != nil {
 		return err
 	}
+	return o.requireSignedLoaderInImage(ctx, errNoSignedLoader)
+}
+
+// requireSignedLoaderInImage returns refusal when the image has no signed boot
+// loader.
+func (o *Orchestrator) requireSignedLoaderInImage(ctx context.Context, refusal error) error {
 	ok, err := hasSignedBootLoader(ctx, o.bestImageURL)
 	if err != nil {
 		err = classifyImageStreamError(o.bestImageURL, err)
@@ -87,7 +89,7 @@ func (o *Orchestrator) checkSecureBootLoader(ctx context.Context) error {
 		return fmt.Errorf("looking for a signed boot loader in the image before the disk wipe: %w", err)
 	}
 	if !ok {
-		return &PermanentError{Err: fmt.Errorf("image %s: %w", image.RedactURL(o.bestImageURL), errNoSignedLoader)}
+		return &PermanentError{Err: fmt.Errorf("image %s: %w", image.RedactURL(o.bestImageURL), refusal)}
 	}
 	return nil
 }
@@ -109,6 +111,9 @@ func (o *Orchestrator) checkLayoutESP() error {
 
 // checkBootLoaderImage is check-secureboot-loader.
 func (o *Orchestrator) checkBootLoaderImage(ctx context.Context) error {
+	if err := o.checkABConfirm(ctx); err != nil {
+		return err
+	}
 	if o.shouldPreserveABBootEntries() {
 		// checkSecureBootLoader can end a pending trial boot on the ESP of the
 		// host. An image that is refused must not do that.
@@ -232,63 +237,42 @@ func (o *Orchestrator) requireABSecureBootUpgrade(ctx context.Context) error {
 	return nil
 }
 
-// installActiveSlotLoader is pointFirmwareToActiveSlot for an upgrade with
-// Secure Boot on: the active slot as the only entry also disables the flag
-// of an earlier trial. An ESP with the unsigned loader of an earlier BOOTy
-// gets the signed one.
-func (o *Orchestrator) installActiveSlotLoader(ctx context.Context) error {
-	marker, err := o.activeSlotMarker(ctx)
-	if err != nil {
-		return err
-	}
-	return o.withWritablePartition(ctx, o.bootPartition, func(esp string) error {
-		vendor, err := signedLoaderVendor(esp, "", runtime.GOARCH)
-		if err != nil {
-			return err
-		}
-		if vendor == "" {
-			return &PermanentError{Err: errNoSignedLoader}
-		}
-		return installSignedLoader(esp, "", vendor, runtime.GOARCH, grubHandoffConfig(marker))
-	})
-}
-
-// stageABTrial runs after teardown-chroot: GRUB does not replay a journal, so
-// the new slot must be unmounted before the flag is set.
+// stageABTrial lets the firmware start the new slot once after an upgrade
+// with Secure Boot on, like kexec does without it. It runs after the unmount
+// of the new slot, because GRUB does not replay the journal of a file system.
 func (o *Orchestrator) stageABTrial(ctx context.Context) error {
-	if !o.cfg.Provision.AB.FirmwareTrial {
+	ab := o.cfg.Provision.AB.WithDefaults()
+	if !ab.FirmwareTrial {
 		return nil
 	}
-	activeMarker, err := o.activeSlotMarker(ctx)
+	target, err := ab.ResolvedTargetSlot()
 	if err != nil {
-		return err
-	}
-	trialMarker := ""
-	err = o.withWritablePartition(ctx, o.rootPartition, func(root string) (err error) {
-		trialMarker, err = writeGRUBMarker(root, o.rootPartition)
-		return err
-	})
-	if err != nil {
-		return err
+		return err //nolint:wrapcheck // names the value
 	}
 	err = o.withWritablePartition(ctx, o.bootPartition, func(esp string) error {
-		return writeABTrial(esp, activeMarker, trialMarker)
+		return abslot.WriteSelection(esp, o.abLoaderID, abslot.Selection{Slot: ab.ActiveSlot, Try: target})
 	})
 	if err != nil {
-		// The flag can be set already, for example when the unmount failed.
-		return errors.Join(err, o.disableABTrial(context.WithoutCancel(ctx)))
+		// The value can be on the disk already, for example when the unmount failed.
+		return fmt.Errorf("starting the new A/B slot once: %w", errors.Join(err, o.disableABTrial(context.WithoutCancel(ctx))))
 	}
+	o.log.Info("the next firmware boot starts the new A/B slot once", "slot", target)
 	return nil
 }
 
-// disableABTrial clears the trial flag, if the ESP has one.
+// disableABTrial clears the slot to start once, if the ESP has one.
 func (o *Orchestrator) disableABTrial(ctx context.Context) error {
-	return o.withWritablePartition(ctx, o.bootPartition, func(esp string) error {
-		if _, err := os.Stat(filepath.Join(esp, abTrialEnv)); os.IsNotExist(err) {
-			return nil
-		}
-		return writeABTrialFlag(esp, "0")
+	loader, err := o.readABLoader(ctx)
+	if err != nil || loader.selection.Try == "" {
+		return err
+	}
+	err = o.withWritablePartition(ctx, o.bootPartition, func(esp string) error {
+		return abslot.WriteSelection(esp, loader.id, abslot.Selection{Slot: loader.selection.Slot})
 	})
+	if err != nil {
+		return fmt.Errorf("disable the trial of the new A/B slot: %w", err)
+	}
+	return nil
 }
 
 // requireInstalledSignedLoader repeats the check of checkSecureBootLoader on the
@@ -302,43 +286,6 @@ func (o *Orchestrator) requireInstalledSignedLoader() error {
 		err = &PermanentError{Err: errNoSignedLoader}
 	}
 	return err
-}
-
-// writeABTrial prepares the firmware boot after an upgrade: GRUB starts the
-// new slot once and the active slot, found by activeMarker, on every later
-// boot. That is what the firmware does after an upgrade that used kexec.
-func writeABTrial(esp, activeMarker, trialMarker string) error {
-	vendor, err := signedLoaderVendor(esp, "", runtime.GOARCH)
-	if err != nil {
-		return err
-	}
-	if vendor == "" {
-		return errNoSignedLoader
-	}
-	// The flag is set last: when a write before it fails, each configuration
-	// starts the active slot.
-	if err := writeABTrialFlag(esp, "0"); err != nil {
-		return err
-	}
-	for _, dir := range []string{vendor, "BOOT"} {
-		cfg := filepath.Join(esp, "EFI", dir, "grub.cfg")
-		if err := writeESPFile(cfg, []byte(abTrialConfig(activeMarker, trialMarker))); err != nil {
-			return fmt.Errorf("writing the GRUB configuration of the A/B trial: %w", err)
-		}
-	}
-	if err := writeABTrialFlag(esp, "1"); err != nil {
-		return err
-	}
-	slog.Info("the next firmware boot starts the new A/B slot once", "marker", trialMarker)
-	return nil
-}
-
-func writeABTrialFlag(esp, value string) error {
-	env := append([]byte("# GRUB Environment Block\nbooty_trial="+value+"\n"), bytes.Repeat([]byte("#"), grubEnvSize)...)[:grubEnvSize]
-	if err := writeESPFile(filepath.Join(esp, abTrialEnv), env); err != nil {
-		return fmt.Errorf("writing the A/B trial flag: %w", err)
-	}
-	return nil
 }
 
 // signedLoaderVendor returns the directory below EFI/ that holds the shim and
@@ -420,25 +367,4 @@ func replaceFile(path string, data []byte) error {
 		return nil
 	}
 	return writeESPFile(path, data)
-}
-
-// abTrialConfig is the grub.cfg on the ESP that starts the slot with
-// trialMarker while booty_trial is 1 in abTrialEnv, and only after GRUB could
-// clear the flag. Otherwise it starts the slot with marker. $root is the ESP
-// when the signed GRUB reads the configuration.
-func abTrialConfig(marker, trialMarker string) string {
-	return `set booty_env=($root)` + abTrialEnv + `
-set booty_trial=
-load_env -f $booty_env booty_trial
-if [ "$booty_trial" = "1" ]; then
-  set booty_trial=0
-  if save_env -f $booty_env booty_trial; then
-    search --no-floppy --set=booty_root --file ` + trialMarker + `
-  fi
-fi
-if [ -n "$booty_root" ]; then
-  set prefix=($booty_root)/boot/grub
-  configfile ($booty_root)/boot/grub/grub.cfg
-fi
-` + grubHandoffConfig(marker)
 }

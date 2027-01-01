@@ -32,6 +32,9 @@ echo "ROOT_FSTAB=$(awk '$2 == "/" {print $1}' /etc/fstab)"
 echo "CMDLINE=$(cat /proc/cmdline)"
 echo "FORCE_PARTUUID=$(grep -c GRUB_FORCE_PARTUUID /boot/grub/grub.cfg)"
 echo "` + modCheckEnd + `"
+if [ -x /usr/local/libexec/booty-ab-confirm ]; then
+  exec journalctl -b -f -n all -o cat -u booty-ab-confirm
+fi
 systemctl poweroff --no-block
 `
 
@@ -39,8 +42,8 @@ systemctl poweroff --no-block
 // build makes them: /boot in the root file system, the shim and GRUB of the
 // distribution on the ESP. It returns the gzipped versions 1 and 2. Version 2
 // has the same kernel under another name, so BOOT_IMAGE on the kernel command
-// line shows from which slot GRUB loaded it.
-func prepareABImages(t *testing.T, osImage, dir string) (v1, v2 string) {
+// line shows from which slot GRUB loaded it. extra changes both versions.
+func prepareABImages(t *testing.T, osImage, dir string, extra ...func(root string)) (v1, v2 string) {
 	t.Helper()
 	raw := filepath.Join(dir, "os.raw")
 	run(t, "convert OS image to raw", "qemu-img", "convert", "-O", "raw", osImage, raw)
@@ -101,6 +104,9 @@ func prepareABImages(t *testing.T, osImage, dir string) (v1, v2 string) {
 			t.Fatal(err)
 		}
 		maskUnattendedUpgrades(t, root)
+		for _, f := range extra {
+			f(root)
+		}
 	})
 	v2 = pack("2", func(root, _ string) {
 		renamed := 0

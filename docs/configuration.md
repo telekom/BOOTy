@@ -334,6 +334,10 @@ These keys apply to `IMAGE_MODE=ab`. See [A/B partitioning](ab-partitioning.md).
 | `AB_ROOT_SIZE_MB` | `32768` | integer, MiB | Size of each root slot. |
 | `AB_STATE_SIZE_MB` | `0` | integer, MiB | State partition size. `0` fills the rest of the disk. |
 | `AB_DATA_PARTITIONS` | one ext4 `BOOTY-DATA` partition on `/var` | JSON array of `{"label","sizeMB","filesystem","mountpoint"}` | Shared data partitions for `system-ab`. Only the last entry can use `sizeMB` 0. |
+| `AB_CONFIRM` | (unset) | `node-ready` | How a new slot is confirmed. Unset: every boot after an upgrade starts the active slot again. `node-ready`: a service in the installed system makes the new slot permanent when its Node is Ready ([ab-partitioning.md](ab-partitioning.md#confirmation-of-the-new-slot)). Needs `AB_SCHEME=dual-root`. |
+| `AB_UPGRADE_ID` | (unset) | up to 128 letters, digits or `._:/@+-` | Names this upgrade in the report of the node. Required for an upgrade with `AB_CONFIRM`. |
+| `AB_CONFIRM_STABLE_SECONDS` | `120` | integer, seconds | How long the Node must be healthy without a break. |
+| `AB_CONFIRM_TIMEOUT_SECONDS` | `900` | integer, seconds | Time after the start of the kernel until a new slot that is not healthy reboots into the active one. |
 | `AB_SOURCE_ROOT_LABEL` | (unset) | GPT partition label | Source image partition to copy into the target slot. |
 | `AB_SOURCE_ROOT_PARTITION` | `0` | 1-based partition number | Same as `AB_SOURCE_ROOT_LABEL`, by number. |
 

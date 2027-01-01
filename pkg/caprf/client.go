@@ -1354,7 +1354,7 @@ func applyDefaultOnBoolVar(field **bool, key, value string) error {
 func applyStringVar(cfg *config.MachineConfig, key, value string) bool {
 	if applyNetworkStringVar(cfg, key, value) || applySecureBootDigestVar(cfg, key, value) || applyPartitionLayoutSourceVar(cfg, key, value) || applyImageWriteVar(cfg, key, value) ||
 		applyOCIPrePullStringVar(cfg, key, value) || applyAgentStringVar(cfg, key, value) || applyCheckStringVar(cfg, key, value) ||
-		applyMOKStringVar(cfg, key, value) {
+		applyMOKStringVar(cfg, key, value) || applyABStringVar(cfg, key, value) {
 		return true
 	}
 
@@ -1420,10 +1420,6 @@ func applyStringVar(cfg *config.MachineConfig, key, value string) bool {
 		"SYSEXT_DEFAULT_MODE":         &cfg.Provision.Sysext.DefaultMode,
 		"SYSEXT_CATALOG_DIR":          &cfg.Provision.Sysext.CatalogDir,
 		"SYSEXT_ACTIVE_DIR":           &cfg.Provision.Sysext.ActiveDir,
-		"AB_SCHEME":                   &cfg.Provision.AB.Scheme,
-		"AB_ACTIVE_SLOT":              &cfg.Provision.AB.ActiveSlot,
-		"AB_TARGET_SLOT":              &cfg.Provision.AB.TargetSlot,
-		"AB_SOURCE_ROOT_LABEL":        &cfg.Provision.AB.SourceRootLabel,
 		"PROVISION_REPORT_PATH":       &cfg.Provision.ReportPath,
 	}
 
@@ -1432,6 +1428,28 @@ func applyStringVar(cfg *config.MachineConfig, key, value string) bool {
 		return true
 	}
 	return false
+}
+
+// applyABStringVar handles the settings of an A/B host.
+func applyABStringVar(cfg *config.MachineConfig, key, value string) bool {
+	ab := &cfg.Provision.AB
+	switch key {
+	case "AB_SCHEME":
+		ab.Scheme = value
+	case "AB_ACTIVE_SLOT":
+		ab.ActiveSlot = value
+	case "AB_TARGET_SLOT":
+		ab.TargetSlot = value
+	case "AB_CONFIRM":
+		ab.Confirm = value
+	case "AB_UPGRADE_ID":
+		ab.UpgradeID = value
+	case "AB_SOURCE_ROOT_LABEL":
+		ab.SourceRootLabel = value
+	default:
+		return false
+	}
+	return true
 }
 
 // applyMOKStringVar handles MOK enrollment and module signing options.
@@ -1950,6 +1968,8 @@ func applyIntVar(cfg *config.MachineConfig, key, value string) (bool, error) {
 		"BGP_MIN_PEERS":                      &cfg.Network.BGP.MinPeers,
 		"AB_BOOT_SIZE_MB":                    &cfg.Provision.AB.BootSizeMB,
 		"AB_ROOT_SIZE_MB":                    &cfg.Provision.AB.RootSizeMB,
+		"AB_CONFIRM_STABLE_SECONDS":          &cfg.Provision.AB.ConfirmStableSeconds,
+		"AB_CONFIRM_TIMEOUT_SECONDS":         &cfg.Provision.AB.ConfirmTimeoutSeconds,
 		"AB_STATE_SIZE_MB":                   &cfg.Provision.AB.StateSizeMB,
 		"IMAGE_SOURCE_ROOT_PARTITION":        &cfg.Provision.Image.SourceRootPartition,
 		"IMAGE_PARALLEL_RANGES":              &cfg.Provision.Image.ParallelRanges,

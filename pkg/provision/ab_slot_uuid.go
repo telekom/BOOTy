@@ -24,11 +24,15 @@ var errSameSlotUUID = errors.New("the image has the file system UUID of the acti
 // image share it. The grub.cfg of a slot finds its root by UUID, and GRUB
 // then loads the kernel from the first match, which can be the other slot.
 //
-// It is the last part of stream-image: if it fails, it clears the target slot,
+// It is a part of stream-image: if it fails, it clears the target slot,
 // so that the active slot still boots, and a resumed run writes it again.
 // active is from activeSlotUUID.
 func (o *Orchestrator) separateABSlotUUID(ctx context.Context, active string) error {
-	err := o.changeTargetSlotUUID(ctx, active)
+	return o.clearFailedTarget(ctx, o.changeTargetSlotUUID(ctx, active))
+}
+
+// clearFailedTarget clears the target slot when err is not nil.
+func (o *Orchestrator) clearFailedTarget(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}

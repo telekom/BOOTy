@@ -98,7 +98,9 @@ build-all: check-build-vars $(SRC)
 	@GOOS="$$TARGETOS" GOARCH=amd64 go build -trimpath -tags "$(GO_TAGS)" -ldflags "$(GO_LDFLAGS)" -o "dist/amd64/$$TARGET"
 	@GOOS="$$TARGETOS" GOARCH=arm64 go build -trimpath -tags "$(GO_TAGS)" -ldflags "$(GO_LDFLAGS)" -o "dist/arm64/$$TARGET"
 	@CGO_ENABLED=0 GOOS="$$TARGETOS" GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/amd64/booty-esp-sync ./cmd/booty-esp-sync
+	@CGO_ENABLED=0 GOOS="$$TARGETOS" GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/amd64/booty-ab-confirm ./cmd/booty-ab-confirm
 	@CGO_ENABLED=0 GOOS="$$TARGETOS" GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/arm64/booty-esp-sync ./cmd/booty-esp-sync
+	@CGO_ENABLED=0 GOOS="$$TARGETOS" GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/arm64/booty-ab-confirm ./cmd/booty-ab-confirm
 
 build-esp-sync: check-build-vars
 	@CGO_ENABLED=0 GOOS="$$TARGETOS" GOARCH="$$TARGETARCH" go build -trimpath -ldflags "-s -w" -o booty-esp-sync ./cmd/booty-esp-sync

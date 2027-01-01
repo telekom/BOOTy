@@ -458,3 +458,28 @@ func TestValidateRejectsNegativeNetworkWaitAttempts(t *testing.T) {
 		t.Fatalf("Validate() = %v, want nil with the default wait", err)
 	}
 }
+
+func TestValidateABConfirm(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ab   ABConfig
+		want string // part of the error, "" for valid
+	}{
+		{name: "installation", ab: ABConfig{Confirm: ABConfirmNodeReady}},
+		{name: "upgrade", ab: ABConfig{Confirm: ABConfirmNodeReady, PreserveExisting: true, ActiveSlot: ABSlotA, UpgradeID: "2027-01/os:v2"}},
+		{name: "upgrade without ID", ab: ABConfig{Confirm: ABConfirmNodeReady, PreserveExisting: true, ActiveSlot: ABSlotA}, want: "needs provision.ab.upgradeID"},
+		{name: "unknown", ab: ABConfig{Confirm: "always"}, want: "provision.ab.confirm must be"},
+		{name: "system-ab", ab: ABConfig{Confirm: ABConfirmNodeReady, Scheme: ABSchemeSystemAB}, want: "needs provision.ab.scheme"},
+		{name: "second line in the ID", ab: ABConfig{UpgradeID: "a\nBOOTY_AB_CONFIRM=x"}, want: "provision.ab.upgradeID must"},
+		{name: "negative time", ab: ABConfig{ConfirmTimeoutSeconds: -1}, want: "must not be negative"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{}
+			cfg.Provision.Image.Mode, cfg.Provision.AB = ImageModeAB, tc.ab
+			err := cfg.Validate()
+			if (err != nil) != (tc.want != "") || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

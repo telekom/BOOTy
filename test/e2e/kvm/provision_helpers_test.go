@@ -336,11 +336,14 @@ func buildProvisionInitramfsWithFiles(t *testing.T, vars, files map[string]strin
 	// Keep the KVM fixture equivalent to the production initrd image so the
 	// failover tests exercise installation and synchronization together.
 	espSyncBin := filepath.Join(dir, "booty-esp-sync")
-	buildESPSync(t, espSyncBin)
+	buildNodeHelper(t, "booty-esp-sync", espSyncBin)
 	if err := os.MkdirAll(filepath.Join(rootDir, "usr", "lib", "booty"), 0o755); err != nil {
 		t.Fatalf("create ESP synchronizer asset directory: %v", err)
 	}
 	copyBinary(t, espSyncBin, filepath.Join(rootDir, "usr", "lib", "booty", "booty-esp-sync"))
+	confirmBin := filepath.Join(dir, "booty-ab-confirm")
+	buildNodeHelper(t, "booty-ab-confirm", confirmBin)
+	copyBinary(t, confirmBin, filepath.Join(rootDir, "usr", "lib", "booty", "booty-ab-confirm"))
 
 	// Copy busybox.
 	busyboxBin := findBusybox(t)
@@ -734,12 +737,12 @@ func mountReadOnlyWithRetry(t *testing.T, devPath, mountDir string, beforeRetry 
 	t.Fatalf("mount provisioned root: mount [-o ro %s %s] failed: %v\n%s", devPath, mountDir, err, out)
 }
 
-func buildESPSync(t *testing.T, output string) {
+func buildNodeHelper(t *testing.T, name, output string) {
 	t.Helper()
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", output, "github.com/telekom/BOOTy/cmd/booty-esp-sync")
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", output, "github.com/telekom/BOOTy/cmd/"+name)
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build ESP synchronizer: %v\n%s", err, out)
+		t.Fatalf("build %s: %v\n%s", name, err, out)
 	}
 }
 

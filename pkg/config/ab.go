@@ -21,11 +21,16 @@ const (
 	ABSlotA = "a"
 	// ABSlotB identifies root slot B.
 	ABSlotB = "b"
+	// ABConfirmNodeReady confirms a new slot when its Node is Ready.
+	ABConfirmNodeReady = "node-ready"
 	// ABTargetInactive selects the opposite slot from the active slot.
 	ABTargetInactive = "inactive"
 
 	defaultABBootSizeMB = 512
 	defaultABRootSizeMB = 32768
+
+	defaultABConfirmStableSeconds  = 120
+	defaultABConfirmTimeoutSeconds = 900
 
 	defaultABDataLabel      = "BOOTY-DATA"
 	defaultABDataMountpoint = "/var"
@@ -59,6 +64,22 @@ type ABConfig struct {
 	// Secure Boot on, which starts the new slot through the firmware once
 	// instead of with kexec.
 	FirmwareTrial bool `yaml:"-" json:"-"`
+
+	// Confirm is how a new slot is confirmed: "node-ready", or "" for not at
+	// all. Then every reboot after an upgrade returns to the active slot.
+	Confirm string `yaml:"confirm,omitempty" json:"confirm,omitempty"`
+
+	// UpgradeID names this upgrade in the report of the node.
+	UpgradeID string `yaml:"upgradeID,omitempty" json:"upgradeID,omitempty"`
+
+	// ConfirmStableSeconds is how long the Node must be healthy without a
+	// break. Zero defaults to 120.
+	ConfirmStableSeconds int `yaml:"confirmStableSeconds,omitempty" json:"confirmStableSeconds,omitempty"`
+
+	// ConfirmTimeoutSeconds is the time after the start of the kernel until a
+	// new slot that is not healthy reboots into the active one. Zero defaults
+	// to 900.
+	ConfirmTimeoutSeconds int `yaml:"confirmTimeoutSeconds,omitempty" json:"confirmTimeoutSeconds,omitempty"`
 
 	// BootSizeMB is the shared EFI system partition size. Zero defaults to 512.
 	BootSizeMB int `yaml:"bootSizeMB" json:"bootSizeMB"`
@@ -115,6 +136,12 @@ func (a *ABConfig) WithDefaults() ABConfig {
 	}
 	if cfg.RootSizeMB == 0 {
 		cfg.RootSizeMB = defaultABRootSizeMB
+	}
+	if cfg.ConfirmStableSeconds == 0 {
+		cfg.ConfirmStableSeconds = defaultABConfirmStableSeconds
+	}
+	if cfg.ConfirmTimeoutSeconds == 0 {
+		cfg.ConfirmTimeoutSeconds = defaultABConfirmTimeoutSeconds
 	}
 	cfg.DataPartitions = defaultABDataPartitions(cfg.Scheme, cfg.StateSizeMB, cfg.DataPartitions)
 	return cfg

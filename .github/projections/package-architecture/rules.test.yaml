@@ -19,7 +19,7 @@ cases:
       test-helpers-stay-out-of-binaries:
         outcome: violation
         violations: [{from: booty, to: sigstoretest}]
-      esp-sync-stands-alone:
+      node-helpers-stand-alone:
         outcome: pass
 
   - name: esp-sync that imports provisioning code is reported, and unused test helpers are not
@@ -37,6 +37,6 @@ cases:
     expect:
       test-helpers-stay-out-of-binaries:
         outcome: pass
-      esp-sync-stands-alone:
+      node-helpers-stand-alone:
         outcome: violation
         violations: [{from: esp-sync, to: provision}]

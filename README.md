@@ -591,6 +591,10 @@ root is mounted.
 | `AB_ROOT_SIZE_MB` | `32768` | Size of each generated A/B root slot |
 | `AB_STATE_SIZE_MB` | `0` | Persistent state partition size; `0` fills remaining disk |
 | `AB_DATA_PARTITIONS` | — | JSON list of shared data partitions for `AB_SCHEME=system-ab`; the single `sizeMB:0` fill-remaining partition must be last |
+| `AB_CONFIRM` | — | `node-ready`: a service makes a new A/B slot permanent when its Node is Ready |
+| `AB_UPGRADE_ID` | — | Name of this A/B upgrade in the report of the node |
+| `AB_CONFIRM_STABLE_SECONDS` | `120` | How long the Node must be healthy without a break |
+| `AB_CONFIRM_TIMEOUT_SECONDS` | `900` | Time after the kernel start until an unhealthy new slot returns to the active one |
 | `AB_SOURCE_ROOT_LABEL` | — | Source-image GPT partition label to copy into the target root slot |
 | `AB_SOURCE_ROOT_PARTITION` | — | 1-based source-image partition number to copy when no stable label exists |
 | `DISK_DEVICE` | auto-detect | Explicit disk device path override (e.g. `/dev/sda`) |
@@ -1818,8 +1822,11 @@ vrnetlab topologies and the test levels.
 ```
 ├── main.go                     # Entry point: CAPRF-compatible runtime flow, kernel module loading
 ├── cmd/booty.go                # Cobra CLI entry point
+├── cmd/booty-ab-confirm/       # Helper in the installed system: confirms a new A/B slot
 ├── initrd.Dockerfile           # Multi-stage initramfs build (default, iso, slim, micro)
 ├── pkg/
+│   ├── abconfirm/              # Confirmation of a new A/B slot by the health of its Node
+│   ├── abslot/                 # A/B slot selection on the ESP, shared by BOOTy and the helper
 │   ├── auth/                   # JWT token manager (acquisition, renewal, backoff)
 │   ├── firmware/nic/           # Vendor-specific NIC firmware managers
 │   ├── bootloader/             # Bootloader detection (GRUB, systemd-boot)

@@ -13,14 +13,14 @@ rules:
         to: {path: ['test/**', pkg/image/sigstoretest, pkg/rescue/opktest]}
         via: {kind: imports}
 
-  - id: esp-sync-stands-alone
+  - id: node-helpers-stand-alone
     description: >-
-      booty-esp-sync is installed into the provisioned OS, so it doesn't carry
-      BOOTy's provisioning, network or image code.
+      booty-esp-sync and booty-ab-confirm are installed into the provisioned
+      OS, so they don't carry BOOTy's provisioning, network or image code.
     enforcement: required
     never:
       reach: transitive
       select:
-        from: {path: cmd/booty-esp-sync}
+        from: {path: [cmd/booty-esp-sync, cmd/booty-ab-confirm]}
         to: {path: [pkg/provision, 'pkg/provision/**', pkg/network, 'pkg/network/**', pkg/image, 'pkg/image/**', pkg/config, 'pkg/config/**']}
         via: {kind: imports}

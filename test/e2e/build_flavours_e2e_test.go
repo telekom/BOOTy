@@ -17,12 +17,13 @@ import (
 // BMC virtual media; see docs/size-optimization.md. The BOOTy rescue SSH
 // server (#961) adds about 0.3 MB to micro (without opkssh) and 0.9 MB to
 // slim (with opkssh, which slim keeps by decision): micro 11.9, slim 25.6
-// MB on its CI; their budgets are 3% above that.
+// MB on its CI; their budgets are 3% above that. booty-ab-confirm adds 0.9
+// MB to all but micro: slim 26.6, gobgp 33.8, default 38.4 MB.
 const (
 	maxMicroInitramfsMB   = 12.3
-	maxSlimInitramfsMB    = 26.4
-	maxGoBGPInitramfsMB   = 33.5
-	maxDefaultInitramfsMB = 38.0
+	maxSlimInitramfsMB    = 26.8
+	maxGoBGPInitramfsMB   = 34.0
+	maxDefaultInitramfsMB = 38.6
 )
 
 func dockerAvailable(t *testing.T) {

@@ -3,12 +3,16 @@
 package provision
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/telekom/BOOTy/pkg/abslot"
 	"github.com/telekom/BOOTy/pkg/config"
 	"github.com/telekom/BOOTy/pkg/disk"
 )
@@ -38,60 +42,93 @@ func fakeMounts(t *testing.T, devices map[string]string) map[string]bool {
 	return written
 }
 
+// abHost is the disk of an installed A/B host.
+type abHost struct {
+	esp, a, b  string
+	unreadable string // device with an error at the mount
+	confirm    string
+	uuid       string // of slot b
+}
+
+func newABHost(t *testing.T, grubCfg string) abHost {
+	t.Helper()
+	h := abHost{esp: t.TempDir(), a: t.TempDir(), b: t.TempDir()}
+	for _, dir := range []string{h.esp + "/EFI/BOOT", h.esp + "/EFI/ubuntu", h.a + "/etc/booty", h.b + "/etc/booty"} {
+		mustMkdir(t, dir, 0o755)
+	}
+	writeFile(t, filepath.Join(h.esp, "EFI/BOOT/grub.cfg"), grubCfg)
+	writeFile(t, filepath.Join(h.esp, "EFI/ubuntu/grub.cfg"), "distribution")
+	return h
+}
+
+// pointFirmware runs pointFirmwareToActiveSlot with active slot b.
+func (h abHost) pointFirmware(t *testing.T) (o *Orchestrator, written map[string]bool, err error) {
+	t.Helper()
+	written = fakeMounts(t, map[string]string{"/dev/sda1": h.esp, "/dev/sda2": h.a, "/dev/sda3": h.b})
+	mountRO := mountReadOnlyPart
+	mountReadOnlyPart = func(ctx context.Context, mgr *disk.Manager, device, dir string) error {
+		if device == h.unreadable {
+			return errors.New("bad superblock")
+		}
+		return mountRO(ctx, mgr, device, dir)
+	}
+	oldID := newEFIFallbackHandoffID
+	newEFIFallbackHandoffID = func() (string, error) { return "cc", nil }
+	t.Cleanup(func() { newEFIFallbackHandoffID = oldID })
+	cfg := &config.MachineConfig{}
+	cfg.Provision.AB = config.ABConfig{PreserveExisting: true, ActiveSlot: config.ABSlotB, Confirm: h.confirm}
+	cfg.Provision.Image.Mode = config.ImageModeAB
+	o = newSlotUUIDOrchestrator(t, cfg, &slotUUIDCommander{mockCommander: newMockCommander(), uuids: map[string]string{"/dev/sda3": h.uuid}})
+	o.bootPartition = "/dev/sda1"
+	return o, written, o.pointFirmwareToActiveSlot(context.Background())
+}
+
 func TestPointFirmwareToActiveSlot(t *testing.T) {
-	complete := grubHandoffConfig(grubMarkerPrefix + "aa")
-	trial := "search --file " + grubMarkerPrefix + "dd\n" + complete
+	old := abslot.HandoffConfig(abslot.MarkerPrefix + "ee")
+	current := abslot.GRUBConfig("aa")
 	for _, tc := range []struct {
-		name, marker string // marker of the active slot b
-		cfg          string // EFI/BOOT/grub.cfg
-		want         string // marker that the slot must have
-		wantCfg      string
-		slotWritten  bool
-		espWritten   bool
+		name      string
+		cfg       string
+		selection string // slot in the environment file of installation aa
+		marker    bool   // slot b has its marker
+		id        string
+		slotWrite bool
+		espWrite  bool
 	}{
-		{name: "already right", marker: "aa", cfg: complete, want: "aa", wantCfg: complete},
-		{name: "broken host or marker of the other slot", marker: "bb", cfg: complete, want: "aa", wantCfg: complete, slotWritten: true},
-		{name: "active slot without marker", cfg: complete, want: "aa", wantCfg: complete, slotWritten: true},
-		{name: "two markers", marker: "aa", cfg: trial, want: "dd", wantCfg: trial, slotWritten: true},
-		{name: "incomplete", marker: "bb", cfg: complete[:len(complete)-9], want: "bb", wantCfg: grubHandoffConfig(grubMarkerPrefix + "bb"), espWritten: true},
-		{name: "incomplete marker path", marker: "bb", cfg: complete[:strings.Index(complete, "grub-target-")], want: "bb", wantCfg: grubHandoffConfig(grubMarkerPrefix + "bb"), espWritten: true},
-		{name: "incomplete command", marker: "bb", cfg: complete[:12], want: "bb", wantCfg: grubHandoffConfig(grubMarkerPrefix + "bb"), espWritten: true},
-		{name: "incomplete trial", marker: "bb", cfg: abTrialConfig("", "")[:60], want: "bb", wantCfg: grubHandoffConfig(grubMarkerPrefix + "bb"), espWritten: true},
-		{name: "empty", cfg: "", want: "cc", wantCfg: grubHandoffConfig(grubMarkerPrefix + "cc"), slotWritten: true, espWritten: true},
+		{name: "nothing to do", cfg: current, selection: "b", marker: true, id: "aa"},
+		{name: "marker missing", cfg: current, selection: "b", id: "aa", slotWrite: true},
+		{name: "other slot selected, without AB_CONFIRM", cfg: current, selection: "a", marker: true, id: "aa", espWrite: true},
+		{name: "damaged environment file", cfg: current, selection: "x", marker: true, id: "aa", espWrite: true},
+		{name: "no environment file", cfg: current, marker: true, id: "aa", espWrite: true},
+		{name: "incomplete grub.cfg", cfg: current[:len(current)-9], selection: "b", marker: true, id: "aa", espWrite: true},
+		{name: "incomplete marker path", cfg: old[:strings.Index(old, "grub-target-")], id: "cc", slotWrite: true, espWrite: true},
+		{name: "incomplete command", cfg: old[:12], id: "cc", slotWrite: true, espWrite: true},
+		{name: "incomplete trial of an earlier BOOTy", cfg: "set booty_env=($root)/EFI", id: "cc", slotWrite: true, espWrite: true},
+		{name: "earlier BOOTy", cfg: old, id: "cc", slotWrite: true, espWrite: true},
+		{name: "empty grub.cfg", cfg: "", id: "cc", slotWrite: true, espWrite: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			esp, slot := t.TempDir(), t.TempDir()
-			mustMkdir(t, filepath.Join(esp, "EFI/BOOT"), 0o755)
-			mustMkdir(t, filepath.Join(esp, "EFI/ubuntu"), 0o755)
-			mustMkdir(t, filepath.Join(slot, "etc/booty"), 0o755)
-			writeFile(t, filepath.Join(esp, "EFI/BOOT/grub.cfg"), tc.cfg)
-			writeFile(t, filepath.Join(esp, "EFI/ubuntu/grub.cfg"), "distribution")
-			if tc.marker != "" {
-				writeFile(t, filepath.Join(slot, grubMarkerPrefix+tc.marker), "/dev/sda3\n")
+			h := newABHost(t, tc.cfg)
+			if tc.selection != "" {
+				writeFile(t, filepath.Join(h.esp, abslot.EnvFile("aa")), "# GRUB Environment Block\nbooty_slot="+tc.selection+"\nbooty_try=-\n")
 			}
-			written := fakeMounts(t, map[string]string{"/dev/sda1": esp, "/dev/sda3": slot})
-			oldID := newEFIFallbackHandoffID
-			newEFIFallbackHandoffID = func() (string, error) { return "cc", nil }
-			t.Cleanup(func() { newEFIFallbackHandoffID = oldID })
-
-			cfg := &config.MachineConfig{}
-			cfg.Provision.AB = config.ABConfig{PreserveExisting: true, ActiveSlot: config.ABSlotB}
-			o := newTestOrchestrator(t, cfg, &mockProvider{})
-			o.targetDisk, o.bootPartition = "/dev/sda", "/dev/sda1"
-			if err := o.pointFirmwareToActiveSlot(context.Background()); err != nil {
+			if tc.marker {
+				writeFile(t, filepath.Join(h.b, abslot.Marker("aa", "b")), "x")
+			}
+			o, written, err := h.pointFirmware(t)
+			if err != nil {
 				t.Fatal(err)
 			}
-			for path, want := range map[string]string{
-				filepath.Join(esp, "EFI/BOOT/grub.cfg"):       tc.wantCfg,
-				filepath.Join(esp, "EFI/ubuntu/grub.cfg"):     "distribution",
-				filepath.Join(slot, grubMarkerPrefix+tc.want): "/dev/sda3\n",
-			} {
-				if got, err := os.ReadFile(path); err != nil || string(got) != want {
-					t.Errorf("%s = %q, %v; want %q", path, got, err, want)
-				}
+			requireESPFile(t, h.esp, "EFI/BOOT/grub.cfg", abslot.GRUBConfig(tc.id))
+			requireESPFile(t, h.esp, "EFI/ubuntu/grub.cfg", "distribution")
+			if got, err := abslot.ReadSelection(h.esp, tc.id); err != nil || got != (abslot.Selection{Slot: "b"}) {
+				t.Errorf("selection = %+v, %v", got, err)
 			}
-			if written["/dev/sda3"] != tc.slotWritten || written["/dev/sda1"] != tc.espWritten {
-				t.Errorf("mounted writable: %v", written)
+			if _, err := os.Stat(filepath.Join(h.b, abslot.Marker(tc.id, "b"))); err != nil {
+				t.Error(err)
+			}
+			if o.abLoaderID != tc.id || written["/dev/sda3"] != tc.slotWrite || written["/dev/sda1"] != tc.espWrite {
+				t.Errorf("id %q, mounted writable: %v", o.abLoaderID, written)
 			}
 		})
 	}
@@ -99,46 +136,368 @@ func TestPointFirmwareToActiveSlot(t *testing.T) {
 
 // GRUB cannot open a dangling symlink or a directory as marker.
 func TestActiveSlotMarkerMustBeAFile(t *testing.T) {
-	complete := grubHandoffConfig(grubMarkerPrefix + "aa")
 	for _, tc := range []struct {
-		name, cfg string
-		entry     func(path string) error
-		wantErr   bool
+		name    string
+		entry   func(path string) error
+		wantErr bool
 	}{
-		{name: "named symlink", cfg: complete, entry: func(path string) error { return os.Symlink("gone", path) }},
-		{name: "named directory", cfg: complete, entry: func(path string) error { return os.Mkdir(path, 0o755) }, wantErr: true},
-		{name: "symlink in the slot, empty grub.cfg", entry: func(path string) error { return os.Symlink("gone", path) }},
-		{name: "directory in the slot, empty grub.cfg", entry: func(path string) error { return os.Mkdir(path, 0o755) }},
+		{name: "symlink", entry: func(path string) error { return os.Symlink("gone", path) }},
+		{name: "directory", entry: func(path string) error { return os.Mkdir(path, 0o755) }, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			esp, slot := t.TempDir(), t.TempDir()
-			mustMkdir(t, filepath.Join(esp, "EFI/BOOT"), 0o755)
-			mustMkdir(t, filepath.Join(slot, "etc/booty"), 0o755)
-			grubCfg := filepath.Join(esp, "EFI/BOOT/grub.cfg")
-			writeFile(t, grubCfg, tc.cfg)
-			if err := tc.entry(filepath.Join(slot, grubMarkerPrefix+"aa")); err != nil {
+			h := newABHost(t, abslot.GRUBConfig("aa"))
+			marker := filepath.Join(h.b, abslot.Marker("aa", "b"))
+			if err := tc.entry(marker); err != nil {
 				t.Fatal(err)
 			}
-			fakeMounts(t, map[string]string{"/dev/sda1": esp, "/dev/sda3": slot})
-			cfg := &config.MachineConfig{}
-			cfg.Provision.AB = config.ABConfig{PreserveExisting: true, ActiveSlot: config.ABSlotB}
-			o := newTestOrchestrator(t, cfg, &mockProvider{})
-			o.targetDisk, o.bootPartition = "/dev/sda", "/dev/sda1"
-			err := o.pointFirmwareToActiveSlot(context.Background())
+			_, _, err := h.pointFirmware(t)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, want an error: %v", err, tc.wantErr)
 			}
-			if tc.wantErr {
+			if info, err := os.Lstat(marker); !tc.wantErr && (err != nil || !info.Mode().IsRegular()) {
+				t.Fatalf("marker: %v, %v", info, err)
+			}
+		})
+	}
+}
+
+// The upgrade must not erase the slot in use, whatever activeSlot says. The
+// active slot is b.
+func TestPointFirmwareRefusesOtherSlot(t *testing.T) {
+	const confirm, none, earlier = "BOOTY_AB_CONFIRM=node-ready\n", "BOOTY_AB_CONFIRM=\n", "BOOTY_AB_SCHEME=dual-root\n"
+	for _, tc := range []struct {
+		name, a, b string
+		selection  string // "a" by default, "-" for a damaged file, "none" for no file
+		markers    string // "a" by default
+		unreadable string
+		refused    bool
+		wantErr    bool
+	}{
+		{name: "a confirmed itself", a: confirm, b: confirm, refused: true},
+		{name: "b without AB_CONFIRM after a with it", a: confirm, b: none, refused: true},
+		{name: "a from an earlier BOOTy, b was not healthy", a: earlier, b: confirm, refused: true},
+		{name: "a has no state file, b was not healthy", b: confirm, refused: true},
+		{name: "both without AB_CONFIRM", a: none, b: none},
+		{name: "both from an earlier BOOTy", a: earlier, b: earlier},
+		{name: "a is not complete", a: confirm, b: confirm, markers: "b"},
+		{name: "a cannot be mounted", a: confirm, b: confirm, unreadable: "/dev/sda2", wantErr: true},
+		{name: "b cannot be mounted", a: none, b: confirm, unreadable: "/dev/sda3", wantErr: true},
+		{name: "damaged selection, GRUB starts a", a: confirm, b: confirm, selection: "-", markers: "ab", refused: true},
+		{name: "no selection, GRUB starts a", a: confirm, b: confirm, selection: "none", markers: "ab", refused: true},
+		{name: "no selection, without AB_CONFIRM", a: none, b: none, selection: "none", markers: "ab"},
+		{name: "no selection, only b is complete", a: confirm, b: confirm, selection: "none", markers: "b"},
+		{name: "no selection, a cannot be mounted", a: confirm, b: confirm, selection: "none", markers: "ab", unreadable: "/dev/sda2", wantErr: true},
+		{name: "b is selected without marker, GRUB starts a", a: confirm, b: confirm, selection: "b", refused: true},
+		{name: "b is selected and complete", a: confirm, b: confirm, selection: "b", markers: "ab", unreadable: "/dev/sda2"},
+		{name: "the selection cannot be read", a: confirm, b: confirm, selection: "dir", markers: "ab", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newABHost(t, abslot.GRUBConfig("aa"))
+			env := filepath.Join(h.esp, abslot.EnvFile("aa"))
+			switch slot := cmp.Or(tc.selection, "a"); slot {
+			case "none":
+			case "dir":
+				mustMkdir(t, env, 0o755)
+			default:
+				writeFile(t, env, "# GRUB Environment Block\nbooty_slot="+slot+"\nbooty_try=-\n")
+			}
+			if tc.a != "" {
+				writeFile(t, filepath.Join(h.a, abslot.StateFile), tc.a)
+			}
+			writeFile(t, filepath.Join(h.b, abslot.StateFile), tc.b)
+			for _, slot := range cmp.Or(tc.markers, "a") {
+				writeFile(t, filepath.Join(map[rune]string{'a': h.a, 'b': h.b}[slot], abslot.Marker("aa", string(slot))), "x")
+			}
+			h.unreadable = tc.unreadable
+			_, written, err := h.pointFirmware(t)
+			if errors.Is(err, errABSlotNotActive) != tc.refused || (err != nil) != (tc.refused || tc.wantErr) {
+				t.Fatalf("err = %v, want refusal %v", err, tc.refused)
+			}
+			if tc.refused && (!isPermanent(err) || codeFor("parse-partitions", err) != "BOOTY-EFI-018") {
+				t.Fatalf("err = %v", err)
+			}
+			if err != nil && (written["/dev/sda1"] || written["/dev/sda2"] || written["/dev/sda3"]) {
+				t.Fatalf("mounted writable: %v", written)
+			}
+		})
+	}
+}
+
+// A package update can replace the grub.cfg of the vendor, which a signed GRUB
+// can read instead of the one in EFI/BOOT. The active slot is b.
+func TestPointFirmwareVendorConfig(t *testing.T) {
+	const active, other = "9a3e62be-0000-4000-8000-00000000000b", "9a3e62be-0000-4000-8000-00000000000a"
+	starts := func(uuid string) string {
+		return "search.fs_uuid " + uuid + " root hd0,gpt2 \nset prefix=($root)'/boot/grub'\nconfigfile $prefix/grub.cfg\n"
+	}
+	for _, tc := range []struct {
+		name, vendorCfg string
+		confirm         string
+		refused         bool
+	}{
+		{name: "of BOOTy", vendorCfg: abslot.GRUBConfig("aa"), confirm: "node-ready"},
+		{name: "empty", confirm: "node-ready"},
+		{name: "starts the active slot", vendorCfg: starts(active), confirm: "node-ready"},
+		{name: "starts the other slot", vendorCfg: starts(other), confirm: "node-ready", refused: true},
+		{name: "starts the other slot, without AB_CONFIRM", vendorCfg: starts(other)},
+		{name: "names the active slot in a comment", vendorCfg: "# " + active + "\n" + starts(other), confirm: "node-ready", refused: true},
+		{name: "starts both", vendorCfg: starts(active) + starts(other), confirm: "node-ready", refused: true},
+		{name: "two commands in a line", vendorCfg: strings.Replace(starts(active), "hd0,gpt2 ", "; search.fs_uuid "+other+" root", 1), confirm: "node-ready", refused: true},
+		{name: "of BOOTy, changed", vendorCfg: strings.Replace(abslot.GRUBConfig("aa"), "set booty_once=\n", "set booty_once=a\n", 1), confirm: "node-ready", refused: true},
+		{name: "of BOOTy, cut off", vendorCfg: abslot.GRUBConfig("aa")[:300], confirm: "node-ready"},
+		{name: "of an earlier BOOTy", vendorCfg: abslot.HandoffConfig(abslot.MarkerPrefix + "ee"), confirm: "node-ready", refused: true},
+		{name: "of an earlier BOOTy, ends with a semicolon", vendorCfg: strings.TrimSpace(abslot.HandoffConfig(abslot.MarkerPrefix+"ee")) + ";", confirm: "node-ready", refused: true},
+		{name: "of an earlier BOOTy, changed", vendorCfg: strings.Replace(abslot.HandoffConfig(abslot.MarkerPrefix+"ee"), "($booty_root)/boot/grub/grub.cfg", "$prefix/grub.cfg", 1), confirm: "node-ready", refused: true},
+		{name: "of an earlier BOOTy, cut off in the last line", vendorCfg: strings.TrimSuffix(abslot.HandoffConfig(abslot.MarkerPrefix+"ee"), ".cfg\n"), confirm: "node-ready"},
+		{name: "of an earlier BOOTy, cut off", vendorCfg: abslot.HandoffConfig(abslot.MarkerPrefix + "ee")[:60], confirm: "node-ready"},
+		{name: "of an earlier BOOTy, without AB_CONFIRM", vendorCfg: abslot.HandoffConfig(abslot.MarkerPrefix + "ee")},
+		{name: "of another installation", vendorCfg: abslot.GRUBConfig("ab"), refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newABHost(t, abslot.GRUBConfig("aa"))
+			_, grub, _ := writeVendorESP(t, h.esp)
+			writeFile(t, filepath.Join(h.esp, "EFI/BOOT", grub), "grub")
+			writeFile(t, filepath.Join(h.esp, "EFI/ubuntu/grub.cfg"), tc.vendorCfg)
+			if err := abslot.WriteSelection(h.esp, "aa", abslot.Selection{Slot: "b"}); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(h.b, abslot.Marker("aa", "b")), "x")
+			writeFile(t, filepath.Join(h.b, abslot.StateFile), "BOOTY_AB_CONFIRM="+tc.confirm+"\n")
+			h.uuid = active
+			_, written, err := h.pointFirmware(t)
+			if errors.Is(err, errABSlotNotActive) != tc.refused || (err != nil) != tc.refused {
+				t.Fatalf("err = %v, want refusal %v", err, tc.refused)
+			}
+			if tc.refused {
+				if len(written) > 0 && written["/dev/sda1"] {
+					t.Fatal("changed the ESP")
+				}
 				return
 			}
-			text, err := os.ReadFile(grubCfg)
+			requireESPFile(t, h.esp, "EFI/ubuntu/grub.cfg", abslot.GRUBConfig("aa"))
+		})
+	}
+}
+
+// AB_CONFIRM is refused before the disk changes when its parts are missing.
+func TestCheckABConfirm(t *testing.T) {
+	loader, err := efiRemovableLoaderName(runtime.GOARCH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                                   string
+		preserve, helper, bundled, signed, off bool
+		refused                                bool
+	}{
+		{name: "full flavor", helper: true, bundled: true},
+		{name: "micro flavor", refused: true},
+		{name: "micro flavor, upgrade", preserve: true, refused: true},
+		{name: "micro flavor, no AB_CONFIRM", off: true},
+		{name: "slim flavor, signed image", helper: true, signed: true},
+		{name: "slim flavor, unsigned image", helper: true, refused: true},
+		{name: "slim flavor, upgrade", helper: true, preserve: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldRoot, oldAssets, oldSigned := ramdiskRoot, efiFallbackAssetDirectory, hasSignedBootLoader
+			t.Cleanup(func() { ramdiskRoot, efiFallbackAssetDirectory, hasSignedBootLoader = oldRoot, oldAssets, oldSigned })
+			ramdiskRoot, efiFallbackAssetDirectory = t.TempDir(), t.TempDir()
+			hasSignedBootLoader = func(context.Context, string) (bool, error) { return tc.signed, nil }
+			if tc.helper {
+				mustMkdir(t, filepath.Join(ramdiskRoot, "usr/lib/booty"), 0o755)
+				writeFile(t, targetHelperAsset(abConfirmHelper), "x")
+			}
+			if tc.bundled {
+				writeFile(t, filepath.Join(efiFallbackAssetDirectory, loader), "x")
+			}
+			cfg := abSecureBootConfig(tc.preserve)
+			if !tc.off {
+				cfg.Provision.AB.Confirm = config.ABConfirmNodeReady
+			}
+			err := newTestOrchestrator(t, cfg, &mockProvider{}).checkABConfirm(context.Background())
+			if (err != nil) != tc.refused || tc.refused && (!isPermanent(err) || codeFor("check-secureboot-loader", err) != "BOOTY-EFI-021") {
+				t.Fatalf("err = %v, want refusal %v", err, tc.refused)
+			}
+		})
+	}
+}
+
+// Without a grub.cfg of BOOTy nothing can select the slot.
+func TestPointFirmwareNeedsLoaderForConfirm(t *testing.T) {
+	for _, confirm := range []string{"", config.ABConfirmNodeReady} {
+		h := newABHost(t, "distribution")
+		h.confirm = confirm
+		_, written, err := h.pointFirmware(t)
+		if errors.Is(err, errNoABConfirm) != (confirm != "") || written["/dev/sda1"] || written["/dev/sda3"] {
+			t.Errorf("confirm %q: err = %v, mounted writable: %v", confirm, err, written)
+		}
+	}
+}
+
+// An image that was made from a slot of this host must not start instead of
+// the active slot.
+// A BOOTy without installation ID wrote only the grub.cfg in EFI/BOOT here.
+func TestPointFirmwareVendorConfigOfEarlierBOOTy(t *testing.T) {
+	h := newABHost(t, abslot.HandoffConfig(abslot.MarkerPrefix+"ee"))
+	_, grub, _ := writeVendorESP(t, h.esp)
+	writeFile(t, filepath.Join(h.esp, "EFI/BOOT", grub), "grub")
+	writeFile(t, filepath.Join(h.esp, "EFI/ubuntu/grub.cfg"), "distribution")
+	if _, _, err := h.pointFirmware(t); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"EFI/BOOT/grub.cfg", "EFI/ubuntu/grub.cfg"} {
+		requireESPFile(t, h.esp, path, abslot.GRUBConfig("cc"))
+	}
+}
+
+func TestPointFirmwareUnreadableESP(t *testing.T) {
+	h := newABHost(t, "")
+	if err := os.RemoveAll(filepath.Join(h.esp, "EFI")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(h.esp, "EFI"), "no directory")
+	if _, written, err := h.pointFirmware(t); err == nil || written["/dev/sda1"] || written["/dev/sda3"] {
+		t.Fatalf("err = %v, mounted writable: %v", err, written)
+	}
+}
+
+func TestRemoveImageMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		link    string // of etc/booty
+		file    bool   // etc/booty cannot be listed
+		marker  bool
+		written bool
+		wantErr bool
+	}{
+		{name: "other image"},
+		{name: "image of slot b", marker: true, written: true},
+		{name: "directory outside the slot", link: "/", wantErr: true},
+		{name: "directory not readable", file: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slot, cmd := t.TempDir(), &slotUUIDCommander{mockCommander: newMockCommander(), uuids: map[string]string{}}
+			mustMkdir(t, filepath.Join(slot, "etc"), 0o755)
+			if tc.link != "" {
+				if err := os.Symlink(tc.link, filepath.Join(slot, "etc/booty")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.file {
+				writeFile(t, filepath.Join(slot, "etc/booty"), "no directory")
+			}
+			if tc.marker {
+				mustMkdir(t, filepath.Join(slot, "etc/booty"), 0o755)
+				writeFile(t, filepath.Join(slot, abslot.Marker("aa", "b")), "x")
+			}
+			written := fakeMounts(t, map[string]string{"/dev/sda3": slot})
+			o := newSlotUUIDOrchestrator(t, abSecureBootConfig(true), cmd)
+			if err := o.removeImageMarkers(context.Background()); (err != nil) != tc.wantErr {
+				t.Fatal(err)
+			}
+			if got := globNames(t, slot); len(got) != 0 || written["/dev/sda3"] != tc.written {
+				t.Fatalf("markers %v, mounted writable: %v", got, written)
+			}
+			if (len(cmd.wiped) != 0) != tc.wantErr {
+				t.Fatalf("cleared %q", cmd.wiped)
+			}
+		})
+	}
+}
+
+// The marker is the last change in the new slot, and markers of the image go.
+func TestMarkABSlot(t *testing.T) {
+	cfg := &config.MachineConfig{}
+	cfg.Provision.AB = config.ABConfig{PreserveExisting: true, ActiveSlot: config.ABSlotB}
+	o := newTestOrchestrator(t, cfg, &mockProvider{})
+	root := o.config.rootDir
+	mustMkdir(t, filepath.Join(root, "etc/booty"), 0o755)
+	writeFile(t, filepath.Join(root, abslot.Marker("aa", "b")), "from the image")
+	if err := o.markABSlot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := globNames(t, root); len(got) != 1 || got[0] != filepath.Base(abslot.Marker("aa", "b")) {
+		t.Fatalf("markers without a loader = %v", got)
+	}
+	o.abLoaderID = "aa"
+	if err := o.markABSlot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := globNames(t, root); len(got) != 1 || got[0] != filepath.Base(abslot.Marker("aa", "a")) {
+		t.Fatalf("markers = %v", got)
+	}
+	steps := o.provisionSteps()
+	if i := requireStepIndex(t, steps, "mark-ab-slot"); steps[i+1].Name != "teardown-chroot" || steps[i+2].Name != "stage-ab-trial" {
+		t.Fatalf("mark-ab-slot is followed by %s, %s", steps[i+1].Name, steps[i+2].Name)
+	}
+}
+
+func globNames(t *testing.T, root string) (names []string) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(root, abslot.MarkerPrefix+"*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		names = append(names, filepath.Base(path))
+	}
+	return names
+}
+
+func TestInstallABConfirm(t *testing.T) {
+	old := ramdiskRoot
+	ramdiskRoot = t.TempDir()
+	t.Cleanup(func() { ramdiskRoot = old })
+	mustMkdir(t, filepath.Join(ramdiskRoot, "usr/lib/booty"), 0o755)
+	writeFile(t, filepath.Join(ramdiskRoot, "usr/lib/booty/booty-ab-confirm"), "binary")
+	cfg := abSecureBootConfig(false)
+	o := newTestOrchestrator(t, cfg, &mockProvider{})
+	helper := filepath.Join(o.config.rootDir, "usr/local/libexec/booty-ab-confirm")
+	if err := o.installABConfirm(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(helper); !os.IsNotExist(err) {
+		t.Fatalf("installed without AB_CONFIRM: %v", err)
+	}
+	cfg.Provision.AB.Confirm, cfg.Provision.AB.ConfirmTimeoutSeconds = config.ABConfirmNodeReady, 600
+	if err := o.installABConfirm(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(helper); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("helper: %v, %v", info, err)
+	}
+	unit, err := os.ReadFile(filepath.Join(o.config.rootDir, "etc/systemd/system/multi-user.target.wants/booty-ab-confirm.service"))
+	if err != nil || !strings.Contains(string(unit), "--stable 120s --timeout 600s\n") {
+		t.Fatalf("unit = %q, %v", unit, err)
+	}
+}
+
+func TestConfirmAddsPanicParam(t *testing.T) {
+	for _, tc := range []struct{ confirm, extra, want string }{
+		{"", "", ""},
+		{config.ABConfirmNodeReady, "", "panic=60"},
+		{config.ABConfirmNodeReady, "panic=10", "panic=10"},
+	} {
+		cfg := abSecureBootConfig(false)
+		cfg.Provision.AB.Confirm, cfg.Provision.ExtraKernelParams = tc.confirm, tc.extra
+		for _, mode := range []string{"", config.GRUBCmdlineAppend} {
+			cfg.Provision.GRUBCmdlineMode = mode
+			params, err := newTestConfigurator(t, newMockCommander()).KernelParams(cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
-			marker := grubMarkerPath.FindString(string(text))
-			if info, err := os.Lstat(filepath.Join(slot, marker)); marker == "" || err != nil || !info.Mode().IsRegular() {
-				t.Fatalf("the ESP names %q, which is no file in the active slot (%v)", marker, err)
+			got := ""
+			for _, p := range strings.Fields(params) {
+				if strings.HasPrefix(p, "panic=") {
+					got += p
+				}
 			}
-		})
+			if got != tc.want {
+				t.Errorf("mode %q, confirm %q, extra %q: %q, want %q", mode, tc.confirm, tc.extra, got, tc.want)
+			}
+		}
+	}
+	if _, err := newTestConfigurator(t, newMockCommander()).KernelParams(nil); err != nil {
+		t.Errorf("no config: %v", err)
 	}
 }

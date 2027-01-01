@@ -38,7 +38,9 @@ type Checkpoint struct {
 	// PartitionLayout stores a layout read from PARTITION_LAYOUT_URL or the
 	// image, so a resumed run uses the layout that is on the disk.
 	PartitionLayout *config.PartitionLayout `json:"partitionLayout,omitempty"`
-	CompletedSteps  []string                `json:"completedSteps"`
+	// ABLoaderID names the slot selection on the ESP (abslot).
+	ABLoaderID     string   `json:"abLoaderID,omitempty"`
+	CompletedSteps []string `json:"completedSteps"`
 	// FailureCount is the number of steps that failed at least once
 	// (incremented per executeStep error, not per retry attempt).
 	FailureCount int      `json:"failureCount"`

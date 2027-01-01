@@ -116,6 +116,7 @@ type Orchestrator struct {
 	mirrorArrays     []string         // md arrays that mirror-root assembled
 	rootPartition    string
 	bootPartition    string
+	abLoaderID       string // id of the slot selection on the ESP (abslot)
 	sharedMounts     []string
 	// sourcePartitionLayout is the layout read from PARTITION_LAYOUT_URL or
 	// the image. The checkpoint keeps it for a resumed run.
@@ -220,6 +221,7 @@ func (o *Orchestrator) provisionSteps() []Step {
 		{"resize-filesystem", o.resizeFilesystem},
 		{"configure-mdadm", o.configureMdadm},
 		{"install-esp-sync", o.installESPSync},
+		{"install-ab-confirm", o.installABConfirm},
 		{"configure-kubelet", o.configureKubelet},
 		{"prepare-oci-prepulls", o.prepareOCIPrePulls},
 		{"configure-serial-console", o.configureSerialConsole},
@@ -244,6 +246,8 @@ func (o *Orchestrator) provisionSteps() []Step {
 		// later, the helper still enrolls the certificate of this run; its
 		// key is gone and a reprovisioning replaces it.
 		{"enroll-module-signing-key", o.enrollModuleSigningKey},
+		// Last change in the new slot: until then GRUB does not start it.
+		{"mark-ab-slot", o.markABSlot},
 		{"teardown-chroot", o.teardownChroot},
 		// The last change: until then the firmware starts the active slot,
 		// also when a step or the unmount fails.
@@ -356,6 +360,9 @@ func (o *Orchestrator) loadOrCreateCheckpoint() (*Checkpoint, error) {
 
 func (o *Orchestrator) restoreCheckpointDerivedState(cp *Checkpoint) {
 	o.restoreCheckpointPartitionLayout(cp)
+	if cp != nil {
+		o.abLoaderID = cp.ABLoaderID
+	}
 	if cp == nil || o.cfg.Provision.Disk.Device != "" {
 		return
 	}
@@ -469,6 +476,9 @@ func (o *Orchestrator) recordCheckpointDerivedState(stepName string, cp *Checkpo
 	}
 	if o.sourcePartitionLayout != nil {
 		cp.PartitionLayout = o.sourcePartitionLayout
+	}
+	if o.abLoaderID != "" {
+		cp.ABLoaderID = o.abLoaderID
 	}
 	switch stepName {
 	case "setup-nvme-namespaces":
@@ -2112,7 +2122,10 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	if err := image.StreamAB(ctx, bestURL, targets, opts...); err != nil {
 		return classifyImageStreamError(bestURL, err)
 	}
-	return o.separateABSlotUUID(ctx, activeUUID)
+	if err := o.separateABSlotUUID(ctx, activeUUID); err != nil {
+		return err
+	}
+	return o.removeImageMarkers(ctx)
 }
 
 func (o *Orchestrator) abStreamTargets() image.ABTargets {
@@ -2437,13 +2450,15 @@ func (o *Orchestrator) writeABSlotState() error {
 		return fmt.Errorf("a/b slot state directory: %w", err)
 	}
 	content := fmt.Sprintf(
-		"BOOTY_AB_SCHEME=%s\nBOOTY_AB_TARGET_SLOT=%s\nBOOTY_AB_BOOTED_SLOT=%s\nBOOTY_AB_ACTIVE_SLOT=%s\nBOOTY_AB_PRESERVE_EXISTING=%t\nBOOTY_AB_ROOT_PARTITION=%s\n",
+		"BOOTY_AB_SCHEME=%s\nBOOTY_AB_TARGET_SLOT=%s\nBOOTY_AB_BOOTED_SLOT=%s\nBOOTY_AB_ACTIVE_SLOT=%s\nBOOTY_AB_PRESERVE_EXISTING=%t\nBOOTY_AB_ROOT_PARTITION=%s\nBOOTY_AB_CONFIRM=%s\nBOOTY_AB_UPGRADE_ID=%s\n",
 		ab.Scheme,
 		targetSlot,
 		targetSlot,
 		ab.ActiveSlot,
 		ab.PreserveExisting,
 		o.rootPartition,
+		ab.Confirm,
+		ab.UpgradeID,
 	)
 	if err := writeFileAtomic(statePath, []byte(content), 0o644); err != nil {
 		return fmt.Errorf("writing A/B slot state: %w", err)
@@ -3752,7 +3767,14 @@ func (o *Orchestrator) installEFIFallbackLoader(ctx context.Context) error {
 			if !isMountPoint(mountpoint) {
 				return fmt.Errorf("cannot install EFI fallback loader: boot partition %s is not mounted at %s", o.bootPartition, mountpoint)
 			}
-			if err := o.config.InstallEFIFallbackLoader(ctx, o.targetDisk, o.rootPartition); err != nil {
+			slot := ""
+			if o.isABImageMode() {
+				var err error
+				if slot, err = o.cfg.Provision.AB.ResolvedTargetSlot(); err != nil {
+					return err //nolint:wrapcheck // names the value
+				}
+			}
+			if err := o.config.InstallEFIFallbackLoader(ctx, o.targetDisk, o.rootPartition, slot); err != nil {
 				return err
 			}
 		}

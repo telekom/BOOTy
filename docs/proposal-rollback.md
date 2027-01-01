@@ -120,6 +120,10 @@ Commit writes `BootOrder` and updates `ab-slot.env` in both slots.
 A small node-side tool `booty-ab` (same repo, separate binary like
 `booty-esp-sync`) reads `ab-slot.env`, confirms, commits and reports.
 
+`AB_CONFIRM=node-ready` with `booty-ab-confirm` is a first version of this tool
+for the slot selection in GRUB. See
+[ab-partitioning.md](ab-partitioning.md#confirmation-of-the-new-slot).
+
 ### CAPRF and CAPI API impact
 
 - `RedfishMachine.spec.ab.rollbackTo`: `previous`. CAPRF triggers a BOOTy

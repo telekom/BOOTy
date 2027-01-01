@@ -961,6 +961,7 @@ func validateABModeConstraints(abMode, disableKexec bool, cfg *ABConfig) []strin
 		errs = append(errs, validateABPartitionLayoutContract(layout)...)
 	}
 	errs = append(errs, validateABPreserveConstraints(disableKexec, cfg, &withDefaults)...)
+	errs = append(errs, validateABConfirm(cfg, &withDefaults)...)
 	errs = append(errs, validateABSourceRootSelectors(cfg)...)
 	if _, err := withDefaults.ResolvedTargetSlot(); err != nil {
 		errs = append(errs, fmt.Sprintf("provision.ab: %v", err))
@@ -1018,6 +1019,30 @@ func validateABPreserveConstraints(disableKexec bool, cfg, withDefaults *ABConfi
 		(withDefaults.TargetSlot == ABSlotA || withDefaults.TargetSlot == ABSlotB) &&
 		withDefaults.ActiveSlot == withDefaults.TargetSlot {
 		errs = append(errs, "provision.ab.targetSlot must not equal provision.ab.activeSlot when preserveExisting is true")
+	}
+	return errs
+}
+
+// abUpgradeID is what fits into one line of ab-slot.env and the report.
+var abUpgradeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$`)
+
+func validateABConfirm(cfg, withDefaults *ABConfig) []string {
+	var errs []string
+	if cfg.UpgradeID != "" && !abUpgradeID.MatchString(cfg.UpgradeID) {
+		errs = append(errs, "provision.ab.upgradeID must have at most 128 letters, digits or ._:/@+-")
+	}
+	if cfg.ConfirmStableSeconds < 0 || cfg.ConfirmTimeoutSeconds < 0 {
+		errs = append(errs, "provision.ab.confirmStableSeconds and confirmTimeoutSeconds must not be negative")
+	}
+	switch {
+	case cfg.Confirm == "":
+		return errs
+	case cfg.Confirm != ABConfirmNodeReady:
+		errs = append(errs, fmt.Sprintf("provision.ab.confirm must be empty or %q", ABConfirmNodeReady))
+	case withDefaults.Scheme != ABSchemeDualRoot:
+		errs = append(errs, "provision.ab.confirm needs provision.ab.scheme "+ABSchemeDualRoot)
+	case cfg.PreserveExisting && cfg.UpgradeID == "":
+		errs = append(errs, "provision.ab.confirm needs provision.ab.upgradeID when preserveExisting is true")
 	}
 	return errs
 }
