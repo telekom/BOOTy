@@ -399,6 +399,15 @@ func setupMountsAndDevicesWith(m earlyInitMountManager, d earlyInitDeviceManager
 	if err := m.MountAll(); err != nil {
 		return fmt.Errorf("mount early filesystems: %w", err)
 	}
+	// securityfs shows the kernel lockdown of Secure Boot, which pkg/sriov
+	// reads. A kernel without it has no lockdown either, so a failure is
+	// not fatal.
+	if mt := m.GetMount("security"); mt != nil {
+		mt.EnableMount = true
+		if err := m.MountNamed("security", false); err != nil {
+			slog.Warn("securityfs not mounted, the kernel lockdown state is unknown", "error", err)
+		}
+	}
 	return nil
 }
 

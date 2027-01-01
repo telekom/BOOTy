@@ -32,7 +32,7 @@ func TestIsMountedPartialMatch(t *testing.T) {
 
 func TestDefaultMountsContainsExpected(t *testing.T) {
 	mounts := DefaultMounts()
-	expected := []string{"bin", "dev", "etc", "home", "mnt", "proc", "run", "sys", "tmp", "usr"}
+	expected := []string{"bin", "dev", "etc", "home", "mnt", "proc", "run", "security", "sys", "tmp", "usr"}
 	if len(mounts.Mount) != len(expected) {
 		t.Fatalf("expected %d mounts, got %d", len(expected), len(mounts.Mount))
 	}

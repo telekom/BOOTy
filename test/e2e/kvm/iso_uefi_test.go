@@ -229,7 +229,8 @@ func TestISOFirmwareSecureBoot(t *testing.T) {
 	qemuAvailable(t)
 	iso := bootyISO(t)
 	out := runQEMUSmoke(t, isoQEMUArgs(t, "secureboot", isoCDArgs(iso)), 4*time.Minute, "iso-secureboot", true)
-	for _, want := range []string{"Secure boot enabled", "Kernel is locked down from EFI Secure Boot"} {
+	// name=security: securityfs, where pkg/sriov reads the lockdown state.
+	for _, want := range []string{"Secure boot enabled", "Kernel is locked down from EFI Secure Boot", "mounted name=security"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("serial output lacks %q; tail:\n%s", want, tail(out, 2000))
 		}
