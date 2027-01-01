@@ -4,6 +4,7 @@ package gobgp
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net"
@@ -188,6 +189,125 @@ func TestPolicyInGoBGP(t *testing.T) {
 	if len(sent) != 1 || sent[0] != "192.0.2.17/32" {
 		t.Errorf("other peer received %v, want only 192.0.2.17/32", sent)
 	}
+}
+
+// GoBGP rejects a path that carries the router AS more often than
+// allowas-in permits on a session with local-as 65501, in every address
+// family, for eBGP and for iBGP (remote-as equal to the local-as). FRR:
+// bgp_route.c, aspath_loop_check on bgp->as.
+func TestRouterASLoopCheck(t *testing.T) {
+	const routerAS, localAS = 4210000017, 65501
+	families := []string{"ipv4-unicast", "ipv6-unicast", "l2vpn-evpn"}
+	for name, tt := range map[string]struct {
+		remoteAS uint32
+		allow    int
+		want     []int // occurrences of the router AS in the accepted paths
+	}{
+		"eBGP allowas-in 3":  {65500, 3, []int{0, 3}},
+		"eBGP no allowas-in": {65500, 0, []int{0}},
+		"iBGP allowas-in 3":  {localAS, 3, []int{0, 3}},
+		"iBGP no allowas-in": {localAS, 0, []int{0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			port := freePort(t)
+			fabric := startServer(t, tt.remoteAS, "10.0.0.1", port)
+			booty := startServer(t, routerAS, "192.0.2.17", -1)
+			s := &network.BGPSession{
+				RemoteASN: tt.remoteAS, LocalASN: localAS, Internal: tt.remoteAS == localAS, AllowASIn: tt.allow,
+				IPv4Unicast: true, IPv6Unicast: true, L2VPNEVPN: true, ConnectRetry: 1, KeepaliveTime: 3, HoldTime: 9,
+			}
+			if err := fabric.AddPeer(ctx, &apipb.AddPeerRequest{Peer: &apipb.Peer{
+				Conf:      &apipb.PeerConf{NeighborAddress: "127.0.0.1", PeerAsn: localAS},
+				Transport: &apipb.Transport{PassiveMode: true},
+				AfiSafis:  sessionFamilies(s),
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			for i, n := range []int{4, 3, 0} { // the rejected path first
+				for _, family := range families {
+					addLoopRoute(t, fabric, family, i, n, routerAS)
+				}
+			}
+			peer := buildSessionPeer(&Config{ASN: routerAS}, s, "127.0.0.1")
+			peer.Transport.RemotePort = uint32(port) //nolint:gosec // test port
+			if err := booty.AddPeer(ctx, &apipb.AddPeerRequest{Peer: peer}); err != nil {
+				t.Fatal(err)
+			}
+			got := func() map[string][]int {
+				out := map[string][]int{}
+				for i, af := range sessionFamilies(s) {
+					for _, paths := range listPaths(t, booty, af.GetConfig().GetFamily()) {
+						out[families[i]] = append(out[families[i]], asCount(paths[0], routerAS))
+					}
+					slices.Sort(out[families[i]])
+				}
+				return out
+			}
+			want := map[string][]int{}
+			for _, family := range families {
+				want[family] = tt.want
+			}
+			for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline) && !reflect.DeepEqual(got(), want); {
+				time.Sleep(100 * time.Millisecond)
+			}
+			time.Sleep(500 * time.Millisecond) // a path that must be rejected may come later
+			if g := got(); !reflect.DeepEqual(g, want) {
+				t.Errorf("accepted paths by occurrences of the router AS = %v, want %v", g, want)
+			}
+		})
+	}
+}
+
+// addLoopRoute adds route i of a family with n times as in its AS path.
+func addLoopRoute(t *testing.T, s *server.BgpServer, family string, i, n int, as uint32) {
+	t.Helper()
+	var (
+		fam     *apipb.Family
+		nlri    *apipb.NLRI
+		nextHop = "192.0.2.1"
+		err     error
+	)
+	switch family {
+	case "ipv4-unicast":
+		fam = &apipb.Family{Afi: apipb.Family_AFI_IP, Safi: apipb.Family_SAFI_UNICAST}
+		nlri = &apipb.NLRI{Nlri: &apipb.NLRI_Prefix{Prefix: &apipb.IPAddressPrefix{Prefix: fmt.Sprintf("203.0.113.%d", i), PrefixLen: 32}}}
+	case "ipv6-unicast":
+		nextHop = "2001:db8::1"
+		fam = &apipb.Family{Afi: apipb.Family_AFI_IP6, Safi: apipb.Family_SAFI_UNICAST}
+		nlri = &apipb.NLRI{Nlri: &apipb.NLRI_Prefix{Prefix: &apipb.IPAddressPrefix{Prefix: fmt.Sprintf("2001:db8:1::%d", i), PrefixLen: 128}}}
+	default:
+		fam = &apipb.Family{Afi: apipb.Family_AFI_L2VPN, Safi: apipb.Family_SAFI_EVPN}
+		if nlri, err = buildEVPNType5NLRI(mustRD(t, "65169:3000"), fmt.Sprintf("203.0.113.%d/32", i), "0.0.0.0", 3000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attrs := []*apipb.Attribute{originIGP(), {Attr: &apipb.Attribute_MpReach{MpReach: &apipb.MpReachNLRIAttribute{
+		Family: fam, NextHops: []string{nextHop}, Nlris: []*apipb.NLRI{nlri},
+	}}}}
+	if n > 0 {
+		attrs = append(attrs, &apipb.Attribute{Attr: &apipb.Attribute_AsPath{AsPath: &apipb.AsPathAttribute{
+			Segments: []*apipb.AsSegment{{Type: apipb.AsSegment_TYPE_AS_SEQUENCE, Numbers: slices.Repeat([]uint32{as}, n)}},
+		}}})
+	}
+	if err := addPath(s, &apipb.Path{Family: fam, Nlri: nlri, Pattrs: attrs}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// asCount is how often as is in the AS path of p.
+func asCount(p *apipb.Path, as uint32) int {
+	n := 0
+	for _, a := range p.GetPattrs() {
+		for _, seg := range a.GetAsPath().GetSegments() {
+			for _, v := range seg.GetNumbers() {
+				if v == as {
+					n++
+				}
+			}
+		}
+	}
+	return n
 }
 
 func startServerAt(t *testing.T, asn uint32, id, listen string, port int) *server.BgpServer {

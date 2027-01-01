@@ -298,12 +298,14 @@ same resolution:
     [osrg/gobgp#3894](https://github.com/osrg/gobgp/issues/3894)). A leaf
     with full graceful restart (`bgp graceful-restart`) lists families in
     the GR capability, and GoBGP takes its new connection as a restart
-    whatever the F bit says, like FRR. The fork tags v4.11.0-booty.5 and
+    whatever the F bit says, like FRR. A late second connection
+    of such a leaf after a carrier fault can therefore end the new session
+    once more. The fork tags v4.11.0-booty.5 and
     booty.6 did so only when the F bit of the new OPEN was set. With
     v4.13.0-booty.1 and the option on, the production template lab passed
     10 of 10 jobs (two manual runs, all five variants). Without the option
-    the leaf's connection usually arrives first, and the lab passed 20 of
-    20 jobs. The peer restart above stays:
+    the leaf's connection usually arrives first, and the lab passed 25 of
+    25 jobs. The peer restart above stays:
     GoBGP still holds a peer in Idle for its idle hold time after the peer
     ended the session and refuses the leaf meanwhile, which
     `ConnectAtOnce` does not change.
@@ -694,6 +696,18 @@ to `allowas-in` times (8b5012d0), like FRR (`aspath_loop_check` on
 `bgp->as` and `change_local_as` in `bgp_route.c`). Up to v4.11.0 GoBGP
 checked only the local-as, and BOOTy rejected paths with the router AS by
 an import policy.
+
+Since v4.13.0 a peer is also refused when its TCP-MD5 key
+(`BGP_AUTH_PASSWORD`) cannot be set on the listening socket (641dd61b), for
+example a password over 80 bytes or a kernel without TCP-MD5: the session
+does not come up. Before, GoBGP logged a warning and accepted unsigned
+connections from the peer.
+
+Known limit, not new: when a restarting leaf with full graceful restart sets
+the F bit and never sends End-of-RIB, the routes that it did not send again
+stay as stale routes until the session ends
+([osrg/gobgp#4112](https://github.com/osrg/gobgp/issues/4112)); helper-only
+leaves do not have this, because nothing of them is kept as stale.
 
 | Change in the fork | Effect without it |
 |---|---|

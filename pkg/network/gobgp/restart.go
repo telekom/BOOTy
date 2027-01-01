@@ -113,7 +113,7 @@ func (u *UnderlayTier) startRestarter() error {
 // peerStateEvent is the API form of a GoBGP v4 peer state event, with the
 // neighbor address without zone like the v3 events. The API session
 // state is the FSM state plus one, as in GoBGP's gRPC server
-// (pkg/server/grpc_server.go:441).
+// (pkg/server/grpc_server.go:455).
 func peerStateEvent(s *apiutil.PeerState) *apipb.Peer {
 	return &apipb.Peer{State: &apipb.PeerState{
 		NeighborAddress: s.NeighborAddress.WithZone("").String(),
