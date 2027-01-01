@@ -420,6 +420,8 @@ func (s *Sigstore) Legacy(payload []byte, o Options) (map[string]string, error) 
 	if err != nil {
 		return nil, err
 	}
+	// Read the clock once: the SET signs the integrated time of the payload.
+	o.IntegratedAt = time.Unix(signedAtOrIntegrated(o), 0)
 	entry, err := s.logEntry("hashedrekord", body, o, false)
 	if err != nil {
 		return nil, err
