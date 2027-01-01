@@ -187,10 +187,10 @@ func (o *Orchestrator) provisionSteps() []Step {
 		{"fetch-partition-layout", o.fetchPartitionLayout},
 		{"validate-provision-inputs", o.validateProvisionInputs},
 		{"verify-image", o.verifyImageSignature},
-		{"disable-lvm", o.disableLVM},
-		{"stop-raid", o.stopRAID},
 		{"mount-efivarfs", o.mountEFIVars},
 		{"check-secureboot-loader", o.checkABSecureBoot},
+		{"disable-lvm", o.disableLVM},
+		{"stop-raid", o.stopRAID}, // can zero RAID superblocks
 		{"remove-efi-entries", o.removeEFIBootEntries},
 		{"setup-mellanox", o.setupMellanox},
 		{"configure-sriov", o.configureSRIOV},

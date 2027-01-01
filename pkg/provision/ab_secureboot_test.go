@@ -140,7 +140,7 @@ func TestCheckABSecureBootRunsBeforeChanges(t *testing.T) {
 	o := newTestOrchestrator(t, &config.MachineConfig{}, &mockProvider{})
 	steps := o.provisionSteps()
 	check := requireStepIndex(t, steps, "check-secureboot-loader")
-	if check < requireStepIndex(t, steps, "mount-efivarfs") || check > requireStepIndex(t, steps, "remove-efi-entries") {
+	if check < requireStepIndex(t, steps, "mount-efivarfs") || check > requireStepIndex(t, steps, "disable-lvm") || check > requireStepIndex(t, steps, "stop-raid") {
 		t.Fatalf("check-secureboot-loader is step %d", check)
 	}
 }
@@ -228,6 +228,23 @@ func TestABUpgradeWithSecureBoot(t *testing.T) {
 	}
 	if hasCommandName(cmd.calls, "chroot") {
 		t.Fatal("the upgrade ran grub-install")
+	}
+}
+
+// The signed GRUB of some releases reads EFI/ubuntu/grub.cfg, which is written
+// first. When the next write fails, it must not start the new slot.
+func TestStageABTrialFailureLeavesFlagOff(t *testing.T) {
+	c := NewConfigurator(nil)
+	c.rootDir = t.TempDir()
+	esp := filepath.Join(c.rootDir, targetESP)
+	writeVendorESP(t, esp)
+	writeFile(t, filepath.Join(esp, abTrialEnv), "booty_trial=1\n") // of an earlier trial
+	mustMkdir(t, filepath.Join(esp, "EFI/BOOT/grub.cfg"), 0o755)
+	if err := c.StageABTrial("/dev/sda3", grubMarkerPrefix+"aa"); err == nil {
+		t.Fatal("no error for a grub.cfg that cannot be written")
+	}
+	if env, err := os.ReadFile(filepath.Join(esp, abTrialEnv)); err != nil || strings.Contains(string(env), "booty_trial=1") {
+		t.Fatalf("flag = %q, %v", env, err)
 	}
 }
 

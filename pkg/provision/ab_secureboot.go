@@ -174,18 +174,29 @@ func (c *Configurator) StageABTrial(rootDev, activeMarker string) error {
 	if err != nil {
 		return err
 	}
-	env := append([]byte("# GRUB Environment Block\nbooty_trial=1\n"), bytes.Repeat([]byte("#"), grubEnvSize)...)[:grubEnvSize]
-	if err := writeESPFile(filepath.Join(c.rootDir, targetESP, abTrialEnv), env); err != nil {
-		return fmt.Errorf("writing the A/B trial flag: %w", err)
+	// The flag is set last: when a write before it fails, each configuration
+	// starts the active slot.
+	if err := c.writeABTrialFlag("0"); err != nil {
+		return err
 	}
-	// Last: the configuration for the active slot does not read the flag.
 	for _, dir := range []string{vendor, "BOOT"} {
 		cfg := filepath.Join(c.rootDir, targetESP, "EFI", dir, "grub.cfg")
 		if err := writeESPFile(cfg, []byte(abTrialConfig(activeMarker, trialMarker))); err != nil {
 			return fmt.Errorf("writing the GRUB configuration of the A/B trial: %w", err)
 		}
 	}
+	if err := c.writeABTrialFlag("1"); err != nil {
+		return err
+	}
 	slog.Info("the next firmware boot starts the new A/B slot once", "root", rootDev, "marker", trialMarker)
+	return nil
+}
+
+func (c *Configurator) writeABTrialFlag(value string) error {
+	env := append([]byte("# GRUB Environment Block\nbooty_trial="+value+"\n"), bytes.Repeat([]byte("#"), grubEnvSize)...)[:grubEnvSize]
+	if err := writeESPFile(filepath.Join(c.rootDir, targetESP, abTrialEnv), env); err != nil {
+		return fmt.Errorf("writing the A/B trial flag: %w", err)
+	}
 	return nil
 }
 

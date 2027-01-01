@@ -39,6 +39,10 @@ func HasSignedBootLoader(ctx context.Context, url string, vendors []string, load
 }
 
 func hasSignedBootLoader(ctx context.Context, src io.Reader, vendors, loaders []string) (bool, error) {
+	// The partition can be gigabytes into the image: report watchdog progress.
+	counter := &WriteCounter{}
+	defer startProgressTicker(counter)()
+	src = io.TeeReader(src, counter)
 	prefix, err := readStreamPrefix(src, streamABPrefixBytes)
 	if err != nil {
 		return false, err

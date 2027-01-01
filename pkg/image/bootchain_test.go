@@ -4,8 +4,43 @@ package image
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"testing"
+	"time"
+
+	"github.com/telekom/BOOTy/pkg/watchdog"
 )
+
+// waitingReader delivers the second part only after a progress report.
+type waitingReader struct {
+	io.Reader
+	p     *progressCounter
+	reads int
+}
+
+func (r *waitingReader) Read(b []byte) (int, error) {
+	r.reads++
+	for deadline := time.Now().Add(5 * time.Second); r.reads > 1 && r.p.n.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			return 0, errors.New("no watchdog progress")
+		}
+	}
+	return r.Reader.Read(b)
+}
+
+// A slow download before the disk wipe must not trigger the watchdog.
+func TestHasSignedBootLoaderReportsProgress(t *testing.T) {
+	oldInterval := progressTickInterval
+	progressTickInterval = time.Millisecond
+	t.Cleanup(func() { progressTickInterval = oldInterval })
+	p := &progressCounter{}
+	watchdog.Activate(p)
+	t.Cleanup(func() { watchdog.Activate(nil) })
+	if _, err := hasSignedBootLoader(t.Context(), &waitingReader{Reader: bytes.NewReader(testGPTImage(t)), p: p}, []string{"ubuntu"}, []string{"shimx64.efi"}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestHasSignedBootLoader(t *testing.T) {
 	loaders := []string{"shimx64.efi", "grubx64.efi"}
