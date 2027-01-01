@@ -26,6 +26,9 @@ type Mstconfig struct {
 	// the last Read, with the stored limit of the port; Apply goes back to the
 	// settings of the whole adapter.
 	perPort map[string]string
+	// portEnable returns the stored SR-IOV enable of a port that counts its own
+	// VFs, "" when unknown; nil without devlink. mstconfig does not show it.
+	portEnable func(pf *PF) string
 }
 
 // lockdownFile is the lockdown file of new backends; tests point it at a
@@ -202,10 +205,8 @@ func (m *Mstconfig) readVFs(pf *PF, params []nvParam, want *FirmwareSettings, r 
 	if want.SRIOVEnabled != nil {
 		if p := nv(SettingSRIOVEnabled, "SRIOV_EN"); p != nil {
 			next := nvBool(p.next)
-			if portNext != "" && portCurrent != "" && pf.TotalVFs == 0 {
-				// devlink turned only this port off. mstconfig does not
-				// show that switch, but the kernel shows the effect.
-				next = "false"
+			if portNext != "" {
+				next = m.storedPortEnable(pf, next, portCurrent != "")
 			}
 			r.Values.SRIOVEnabled, r.Active.SRIOVEnabled = boolPtr(next), boolPtr(nvBool(p.current))
 		}
@@ -216,6 +217,21 @@ func (m *Mstconfig) readVFs(pf *PF, params []nvParam, want *FirmwareSettings, r 
 			r.Values.MaxVFs, r.Active.MaxVFs = intPtr(next), intPtr(current)
 		}
 	}
+}
+
+// storedPortEnable returns the SR-IOV enable of a port that counts its own VFs.
+// devlink can turn only this port off, which SRIOV_EN (shared) does not show.
+// A kernel without the devlink parameter shows only the effect, after the reset.
+func (m *Mstconfig) storedPortEnable(pf *PF, shared string, active bool) string {
+	if m.portEnable != nil {
+		if v := m.portEnable(pf); v != "" {
+			return v
+		}
+	}
+	if active && pf.TotalVFs == 0 {
+		return "false"
+	}
+	return shared
 }
 
 // perPortVFs returns the VF limits of the port that count instead of

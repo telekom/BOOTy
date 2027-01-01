@@ -121,6 +121,9 @@ func readFirmware(ctx context.Context, backends []FirmwareBackend, pf *PF, want 
 			}
 		}
 	}
+	for _, u := range lockedOut(backends, use, pf, want) {
+		why[u.Setting] = append(why[u.Setting], u.Reason)
+	}
 	for _, name := range names {
 		if _, ok := v.owner[name]; ok {
 			continue
@@ -132,6 +135,21 @@ func readFirmware(ctx context.Context, backends []FirmwareBackend, pf *PF, want 
 		v.notes[name] = strings.Join(reasons, "; ")
 	}
 	return v
+}
+
+// lockedOut returns the lockdown reason of the NV settings when NIC_TOOLS
+// leaves mstconfig out: the lockdown would block it too, so another NIC_TOOLS
+// does not help.
+func lockedOut(backends, use []FirmwareBackend, pf *PF, want *FirmwareSettings) []Unsupported {
+	isNV := func(b FirmwareBackend) bool {
+		_, ok := b.(*Mstconfig)
+		return ok && b.Supports(pf)
+	}
+	mode := KernelLockdown()
+	if mode == "" || !slices.ContainsFunc(backends, isNV) || slices.ContainsFunc(use, isNV) {
+		return nil
+	}
+	return lockedRead(want, mode).Unsupported
 }
 
 // Setting names in findings and Unsupported.

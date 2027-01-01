@@ -267,8 +267,11 @@ mlx5 stores the VF settings per port through devlink, unlike mstconfig:
   a plain write would change the other ports. Use `sriovEnabled` and `maxVFs`.
 - After that the firmware ignores `NUM_OF_VFS`. The mstconfig backend reads
   `PF_NUM_OF_VF` then, so a profile gives the same findings with and without
-  Secure Boot. When it changes the limit or turns a port on, it goes back to the
-  shared value for all ports of the adapter.
+  Secure Boot. mstconfig does not show the enable of a single port, so BOOTy
+  asks devlink for it. On a kernel without that parameter a port that devlink
+  turned off shows as off only after the reset. When BOOTy changes the limit or
+  turns a port on through mstconfig, it goes back to the shared value for all
+  ports of the adapter.
   Tools that only write `NUM_OF_VFS` (`NUM_VFS` without lockdown, or a service
   of the installed OS) have no effect while `PF_NUM_OF_VF_VALID` is set. Clear
   it with `mstconfig -d <pci> set PF_NUM_OF_VF_VALID=False`.

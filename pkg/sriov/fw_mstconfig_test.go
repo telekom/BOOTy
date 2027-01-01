@@ -323,6 +323,16 @@ func TestMstconfigPerPortVFs(t *testing.T) {
 	if r, err := m.Read(context.Background(), &on, want); err != nil || !*r.Values.SRIOVEnabled {
 		t.Fatalf("port is on: %+v %v", r, err)
 	}
+
+	// Stored as off through devlink, but not active yet: the kernel still
+	// shows the VFs. Without a value from devlink the kernel decides.
+	cmd.out[queryCmd("mstconfig", pf.PCIAddress)] = fmt.Sprintf(table, "True(1) True(1)", "64 64")
+	for stored, wantOn := range map[string]bool{"false": false, "true": true, "": true} {
+		m.portEnable = func(*PF) string { return stored }
+		if r, err := m.Read(context.Background(), &on, want); err != nil || *r.Values.SRIOVEnabled != wantOn {
+			t.Fatalf("stored %q: %+v %v", stored, r, err)
+		}
+	}
 }
 
 // sharedNV mirrors a set on one PCI function to the query of the other.

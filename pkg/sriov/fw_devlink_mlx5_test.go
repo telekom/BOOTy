@@ -347,16 +347,33 @@ func TestRaiseMaxVFs(t *testing.T) {
 }
 
 // TestLockdownBlocksWithoutMstconfig: NIC_TOOLS=kernel leaves mstconfig out;
-// the link type then still stops the run before the first write.
+// a setting without a devlink parameter then still stops the run before the
+// first write, with the coded reason.
 func TestLockdownBlocksWithoutMstconfig(t *testing.T) {
 	lockKernel(t)
-	n := newMlx5NIC()
 	p0, _ := mlx5Ports()
 	p0.LinkType = "eth"
-	p := Profile{Name: "p", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{MaxVFs: ptr(64), LinkType: "ib"}}
-	_, _, err := runReconcile(t, &Config{NICTools: ToolsKernel, Profiles: []Profile{p}}, []PF{p0}, n.backend(), NewMstconfig(&fakeCmd{}))
-	if err == nil || len(n.sets) != 0 {
-		t.Fatalf("%v sets %v", err, n.sets)
+	for _, fw := range []FirmwareSettings{
+		{MaxVFs: ptr(64), LinkType: "ib"},
+		{MaxVFs: ptr(64), NVConfig: []Setting{{"FLEX_PARSER_PROFILE_ENABLE", "4"}}}, // unverified: nothing shows the value
+	} {
+		n := newMlx5NIC()
+		p := Profile{Name: "p", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: fw}
+		_, _, err := runReconcile(t, &Config{NICTools: ToolsKernel, Profiles: []Profile{p}}, []PF{p0}, n.backend(), NewMstconfig(&fakeCmd{}))
+		if err == nil || !strings.Contains(err.Error(), lockdownCode) || len(n.sets) != 0 {
+			t.Fatalf("%+v: %v sets %v", fw, err, n.sets)
+		}
+	}
+}
+
+// TestDefaultBackendsPortEnable: without lockdown mstconfig owns the VF
+// settings, and the stored enable of a port comes from devlink.
+func TestDefaultBackendsPortEnable(t *testing.T) {
+	b := DefaultBackends(slog.Default())
+	for _, i := range []int{0, 1} {
+		if m, ok := b[i].(*Mstconfig); !ok || m.portEnable == nil {
+			t.Fatalf("backend %d: %s", i, b[i].Name())
+		}
 	}
 }
 
