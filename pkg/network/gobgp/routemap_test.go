@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/netip"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -33,7 +32,7 @@ var templateLists = []network.CommunityList{{Name: "cm-received-fabric", Entries
 // The bm4x template: entries in sequence order, the implicit deny last.
 func TestBuildPolicyTemplate(t *testing.T) {
 	peers := []policyPeer{{
-		name: "fe80::1%eth1", addr: netip.MustParseAddr("fe80::1%eth1"), localAS: 65501, routerAS: 4210000017, allowASIn: 3,
+		name: "fe80::1%eth1", addr: netip.MustParseAddr("fe80::1%eth1"),
 		routeMaps: []network.SessionRouteMaps{{Family: "ipv4-unicast", In: "TAG-FABRIC-IN", Out: "DENY-TAG-FABRIC-OUT"}},
 	}}
 	p, err := buildPolicy(peers, templateMaps, templateLists)
@@ -48,12 +47,12 @@ func TestBuildPolicyTemplate(t *testing.T) {
 	for _, s := range p.ex {
 		ex = append(ex, s.Name+":"+s.GetActions().GetRouteAction().String())
 	}
-	wantIm := "router-as-4210000017-3:ROUTE_ACTION_REJECT rm-in-TAG-FABRIC-IN-ipv4-unicast-10:ROUTE_ACTION_ACCEPT rm-in-TAG-FABRIC-IN-ipv4-unicast-deny:ROUTE_ACTION_REJECT"
+	wantIm := "rm-in-TAG-FABRIC-IN-ipv4-unicast-10:ROUTE_ACTION_ACCEPT rm-in-TAG-FABRIC-IN-ipv4-unicast-deny:ROUTE_ACTION_REJECT"
 	wantEx := "rm-out-DENY-TAG-FABRIC-OUT-ipv4-unicast-10-0:ROUTE_ACTION_REJECT rm-out-DENY-TAG-FABRIC-OUT-ipv4-unicast-20:ROUTE_ACTION_ACCEPT rm-out-DENY-TAG-FABRIC-OUT-ipv4-unicast-deny:ROUTE_ACTION_REJECT"
 	if strings.Join(im, " ") != wantIm || strings.Join(ex, " ") != wantEx {
 		t.Fatalf("import %v\nexport %v", im, ex)
 	}
-	tag := p.im[1].GetActions()
+	tag := p.im[0].GetActions()
 	if tag.GetLocalPref().GetValue() != 90 || tag.GetCommunity().GetType() != apipb.CommunityAction_TYPE_ADD || tag.GetCommunity().GetCommunities()[0] != "65169:200" {
 		t.Fatalf("TAG-FABRIC-IN actions = %v", tag)
 	}
@@ -88,25 +87,6 @@ func TestHostPrefix(t *testing.T) {
 	}
 }
 
-func TestASOccurrences(t *testing.T) {
-	re := regexp.MustCompile(asOccurrences(65501, 4))
-	for path, want := range map[string]bool{
-		"65500 65501 65501 65501 65501":       true,
-		"65501 65501 65501 65501":             true,
-		"65500 65501 1 65501 2 65501 3 65501": true,
-		"65500 65501 65501 65501":             false,
-		"65500 165501 65501 65501 65501":      false,
-		"65500 655011 65501 65501 65501":      false,
-	} {
-		if got := re.MatchString(path); got != want {
-			t.Errorf("%q: match %v, want %v", path, got, want)
-		}
-	}
-	if strings.Contains(asOccurrences(1, 2), "_") {
-		t.Fatal("GoBGP replaces _ in AS path regular expressions")
-	}
-}
-
 // Two GoBGP servers: the fabric (AS 65500) sends three routes to BOOTy's
 // server (AS 4210000017; the session has local-as 65501 and allowas-in 3)
 // with the template import route-map. Mirrors FRR bgp_route_map topo2
@@ -119,8 +99,8 @@ func TestPolicyInGoBGP(t *testing.T) {
 	booty := startServer(t, 4210000017, "192.0.2.17", -1)
 	addr := "127.0.0.1"
 	// BOOTy peers with local-as 65501 like in production. The fabric
-	// paths carry the router AS of BOOTy, which GoBGP v4 does not check
-	// for a local-as session, so the policy has to reject them.
+	// paths carry the router AS of BOOTy. GoBGP counts it against
+	// allow-own-as like FRR (bgp_route.c, aspath_loop_check on bgp->as).
 	if err := fabric.AddPeer(ctx, &apipb.AddPeerRequest{Peer: &apipb.Peer{
 		Conf:      &apipb.PeerConf{NeighborAddress: addr, PeerAsn: 65501},
 		Transport: &apipb.Transport{PassiveMode: true},
@@ -154,7 +134,7 @@ func TestPolicyInGoBGP(t *testing.T) {
 		localAS uint32
 	}{{addr, 65500, port, 65501}, {"127.0.0.2", 65502, port2, 0}} {
 		if err := booty.AddPeer(ctx, &apipb.AddPeerRequest{Peer: &apipb.Peer{
-			Conf:      &apipb.PeerConf{NeighborAddress: peer.addr, PeerAsn: peer.asn, LocalAsn: peer.localAS},
+			Conf:      &apipb.PeerConf{NeighborAddress: peer.addr, PeerAsn: peer.asn, LocalAsn: peer.localAS, AllowOwnAsn: 3},
 			Transport: &apipb.Transport{RemotePort: uint32(peer.port)}, //nolint:gosec // test port
 			AfiSafis:  ipv4Families(),
 			Timers:    &apipb.Timers{Config: &apipb.TimersConfig{ConnectRetry: 1}},
@@ -539,8 +519,8 @@ func TestPolicyPeersNative(t *testing.T) {
 				ifacePeers: map[string]string{"eth1": "fe80::1%eth1"},
 			}
 			want := []policyPeer{
-				{name: "fe80::1%eth1", addr: netip.MustParseAddr("fe80::1%eth1"), routeMaps: maps, localAS: 65501, routerAS: 65000, allowASIn: 3, requirePolicy: true, families: all},
-				{name: "198.51.100.1", addr: netip.MustParseAddr("198.51.100.1"), routeMaps: maps, allowASIn: 3, requirePolicy: tt.numbered, families: all},
+				{name: "fe80::1%eth1", addr: netip.MustParseAddr("fe80::1%eth1"), routeMaps: maps, requirePolicy: true, families: all},
+				{name: "198.51.100.1", addr: netip.MustParseAddr("198.51.100.1"), routeMaps: maps, requirePolicy: tt.numbered, families: all},
 			}
 			if got := u.policyPeers(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("policyPeers =\n%+v\nwant\n%+v", got, want)

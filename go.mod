@@ -15,7 +15,7 @@ require (
 	github.com/openpubkey/openpubkey v0.30.1
 	github.com/openpubkey/opkssh v0.21.0
 	github.com/openwall/yescrypt-go v1.0.0
-	github.com/osrg/gobgp/v4 v4.11.0
+	github.com/osrg/gobgp/v4 v4.13.0
 	github.com/pierrec/lz4/v4 v4.2.0
 	github.com/spf13/cobra v1.10.2
 	github.com/telekom/t-caas-go-library v0.1.9
@@ -63,7 +63,6 @@ require (
 	github.com/muhlemmer/gu v0.3.1 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
-	github.com/orcaman/concurrent-map/v2 v2.0.1 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/sagikazarmark/locafero v0.12.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
@@ -96,10 +95,9 @@ require (
 	gotest.tools/v3 v3.5.2 // indirect
 )
 
-// GoBGP master after 4.11.0 (629e5ae8) plus the BOOTy fixes; why, and when
-// to drop it:
+// GoBGP 4.13.0 plus the BOOTy fixes; why, and when to drop it:
 // docs/networking.md#gobgp-version-and-fork
-replace github.com/osrg/gobgp/v4 => github.com/MaxRink/gobgp/v4 v4.11.0-booty.6
+replace github.com/osrg/gobgp/v4 => github.com/MaxRink/gobgp/v4 v4.13.0-booty.1
 
 // gopacket 1.7.4 and netlink 1.3.1 plus the BOOTy fixes; why, and when to
 // drop them: docs/dependency-forks.md

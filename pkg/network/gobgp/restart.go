@@ -33,7 +33,7 @@ import (
 // accepts connections while it waits. A peer that is added again starts
 // in Active at once: it accepts the leaf's connection and, with
 // BGP_CONNECT_AT_ONCE (ConnectAtOnce), connects itself at once. Since
-// upstream bfdd6742 (v4.11.0) a connection that arrives with an idle hold
+// upstream bfdd6742 (v4.12.0) a connection that arrives with an idle hold
 // time of 0 is passed to Active instead of being closed at random.
 // ConnectAtOnce does not replace the restart: it shortens the first
 // connect after Idle, but GoBGP still holds the peer in Idle and refuses
@@ -205,22 +205,14 @@ func (u *UnderlayTier) restartPeer(ctx context.Context, addr string) (bool, erro
 // connects too. GoBGP up to the fork tag booty.17 took a connection that
 // completes after the session is up as a graceful restart of the leaf
 // whenever the leaf sent the graceful restart capability, and ended the
-// session (production template lab). Since booty.18 and booty.19 it does
-// that only when the leaf sent address family tuples in the current
-// session. v4.11.0-booty.5 reads the new OPEN in the background and
-// requires preserved forwarding state: the GR F bit wins per family, an
-// LLGR tuple counts only for a family that the GR capability does not
-// list and with a nonzero stale time, and only negotiated families and
-// locally advertised capabilities count. The background read keeps
-// DisablePeer/EnablePeer responsive, and the replayed connection keeps
-// syscall.Conn for the socket options. FRR helper-only leaves advertise GR F=0, LLGR F=1
-// and stale time zero, so upstream 3eef7645 (v4.11.0) accepted their late
-// connection as a restart and dropped the just-recovered session a second
-// time. Not deleting the peer also keeps the stale routes of a leaf in
-// graceful restart, as FRR keeps those of a peer in NSF wait across
-// interface down and up (bgp_stop in bgp_fsm.c). The fork keeps them on
-// the administrative shutdown too (v4.11.0-booty.5); upstream aborts the
-// restart there.
+// session (production template lab). Now it does that only when the leaf
+// sent address family tuples in the current session, and an LLGR tuple
+// counts only with a nonzero stale time (upstream b2abcabb, v4.12.0): FRR
+// helper-only leaves advertise LLGR tuples with the stale time zero. Not
+// deleting the peer also keeps the stale routes of a leaf in graceful
+// restart, as FRR keeps those of a peer in NSF wait across interface down
+// and up (bgp_stop in bgp_fsm.c). The fork keeps them on the
+// administrative shutdown too; upstream aborts the restart there.
 //
 // A peer that is not administratively down (the carrier loss did not stop
 // it, so its session may still be up) is left alone. Up to the fork tag
