@@ -832,7 +832,7 @@ jobs:
           - scenario: disk-encryption-uki-per-host
             qemu_extra: ""
             test_tag: e2e
-            test_regex: "^TestDiskEncryptionUKIPerHostVM$"
+            test_regex: "^TestDiskEncryptionUKIPerHostVM"
             go_timeout: 70m
             timeout_minutes: 90
             privileged: true

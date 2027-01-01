@@ -43,6 +43,7 @@ and, with `OOB_EFI_VAR`, in the `BootyLastResult` UEFI variable.
 | `BOOTY-IMG-006` | transient | `prepare-oci-prepulls` | OCI image pre-pull preparation failed. |
 | `BOOTY-IMG-007` | permanent | `*` | The staged image does not fit in the staging tmpfs; use a raw or compressed raw image or IMAGE_STREAM. |
 | `BOOTY-IMG-008` | transient | `verify-image` | Fetching the cosign signature failed with a network or registry error (timeout, 5xx, connection error). |
+| `BOOTY-IMG-009` | config | `*` | The image of an A/B upgrade has the file system UUID of the active slot, and BOOTy cannot change it: XFS, btrfs, or tune2fs refused. BOOTy clears the target slot; the active slot still boots. Give the image its own UUID. |
 | `BOOTY-DSK-001` | environment | `release-stale-mounts` | Stale target mounts could not be released. |
 | `BOOTY-DSK-002` | hardware | `disable-lvm` | Disabling LVM failed. |
 | `BOOTY-DSK-003` | hardware | `stop-raid` | Stopping RAID arrays failed. |
