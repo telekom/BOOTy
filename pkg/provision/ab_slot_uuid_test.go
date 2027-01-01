@@ -163,10 +163,18 @@ func TestABSlotUUIDFailureClearsTarget(t *testing.T) {
 }
 
 func TestABSlotUUIDWithoutUUID(t *testing.T) {
-	cmd := &slotUUIDCommander{mockCommander: newMockCommander(), fail: map[string]error{"/dev/sda3": exitError(t, "2")}, uuids: map[string]string{}}
-	o := newSlotUUIDOrchestrator(t, abSecureBootConfig(true), cmd)
-	if err := o.separateABSlotUUID(context.Background(), "9a3e62be-0000-4000-8000-000000000001"); err != nil || len(cmd.wiped) != 0 {
-		t.Fatalf("err = %v, wiped %q", err, cmd.wiped)
+	dir := t.TempDir()
+	squashfs := filepath.Join(dir, "sda3")
+	writeFile(t, squashfs, "hsqs")
+	// blkid ends with code 2 and no text also when it cannot read.
+	for dev, wantErr := range map[string]bool{squashfs: false, dir: true, filepath.Join(dir, "missing"): true} {
+		cmd := &slotUUIDCommander{mockCommander: newMockCommander(), fail: map[string]error{dev: exitError(t, "2")}, uuids: map[string]string{}}
+		o := newSlotUUIDOrchestrator(t, abSecureBootConfig(true), cmd)
+		o.rootPartition = dev
+		err := o.separateABSlotUUID(context.Background(), "9a3e62be-0000-4000-8000-000000000001")
+		if (err != nil) != wantErr || (len(cmd.wiped) != 0) != wantErr {
+			t.Fatalf("%s: err = %v, wiped %q", dev, err, cmd.wiped)
+		}
 	}
 }
 
@@ -241,6 +249,7 @@ func TestUpgradeRefusesGRUBConfigOutsideSlot(t *testing.T) {
 		{name: "link in the slot", link: "grub/grub.cfg", to: "../slot.cfg"},
 		{name: "file on the ESP", link: "grub/grub.cfg", to: "../efi/EFI/ubuntu/grub.cfg", wantErr: true},
 		{name: "missing file on the ESP", link: "grub/grub.cfg", to: "../efi/new.cfg", wantErr: true},
+		{name: "file on the ESP through a linked directory", link: "grub/grub.cfg", to: "../bridge/../grub/menu.cfg", wantErr: true},
 		{name: "directory on the ESP", link: "grub", to: "efi/EFI", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -250,10 +259,18 @@ func TestUpgradeRefusesGRUBConfigOutsideSlot(t *testing.T) {
 			mustMkdir(t, filepath.Join(boot, "efi/EFI/ubuntu"), 0o755)
 			writeFile(t, filepath.Join(boot, "efi/EFI/ubuntu/grub.cfg"), "distribution\n")
 			writeFile(t, filepath.Join(boot, "slot.cfg"), "menu\n")
+			if err := os.Symlink("efi/EFI/ubuntu", filepath.Join(boot, "bridge")); err != nil {
+				t.Fatal(err)
+			}
+			mustMkdir(t, filepath.Join(boot, "efi/EFI/grub"), 0o755)
+			writeFile(t, filepath.Join(boot, "efi/EFI/grub/menu.cfg"), "menu\n")
 			if tc.link != "" {
 				mustMkdir(t, filepath.Dir(filepath.Join(boot, tc.link)), 0o755)
 				if err := os.Symlink(tc.to, filepath.Join(boot, tc.link)); err != nil {
 					t.Fatal(err)
+				}
+				if tc.link != "grub" { // what a lexical ".." would find
+					writeFile(t, filepath.Join(boot, "grub/menu.cfg"), "menu\n")
 				}
 			}
 			if err := o.configureGRUB(context.Background()); (err != nil) != tc.wantErr {

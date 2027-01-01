@@ -8,11 +8,14 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 var errSameSlotUUID = errors.New("the image has the file system UUID of the active A/B slot, and BOOTy cannot change it; give the image its own UUID")
@@ -140,41 +143,51 @@ var sameFileSystem = func(a, b string) (bool, error) {
 }
 
 // targetFile returns the regular file below the target root that imagePath
-// names. It follows symlinks of the file like a chroot. The error satisfies
+// names. The kernel follows the symlinks like in a chroot. The error satisfies
 // os.IsNotExist only when there is nothing at imagePath, not for a link that
 // leads nowhere.
 func (c *Configurator) targetFile(imagePath string) (path string, info os.FileInfo, err error) {
-	for links := range 10 {
-		path, err = c.targetPath(imagePath)
-		if err != nil {
-			return "", nil, err
-		}
-		info, err = os.Lstat(path)
-		if err != nil && links > 0 {
-			return "", nil, fmt.Errorf("broken symlink: %w", err) // os.IsNotExist does not unwrap it
-		}
-		if err != nil {
-			return "", nil, err //nolint:wrapcheck // the caller checks for a missing file
-		}
-		if info.Mode().IsRegular() {
-			return path, info, nil
-		}
-		link, err := os.Readlink(path)
-		if err != nil {
-			return "", nil, fmt.Errorf("%s is not a file: %w", imagePath, err)
-		}
-		if !filepath.IsAbs(link) {
-			// The directory can be a symlink too. targetPath checked it.
-			dir, err1 := filepath.EvalSymlinks(filepath.Dir(path))
-			root, err2 := filepath.EvalSymlinks(c.rootDir)
-			if err := errors.Join(err1, err2); err != nil {
-				return "", nil, fmt.Errorf("directory of %s: %w", imagePath, err)
-			}
-			link = strings.TrimPrefix(dir, root) + "/" + link
-		}
-		imagePath = link
+	entry, err := c.openInTarget(imagePath, unix.O_NOFOLLOW)
+	if err != nil {
+		return "", nil, err
 	}
-	return "", nil, fmt.Errorf("too many symlinks at %s", imagePath)
+	_ = entry.Close()
+	file, err := c.openInTarget(imagePath, 0)
+	if err != nil {
+		return "", nil, fmt.Errorf("broken symlink %s: %w", imagePath, err) // os.IsNotExist does not unwrap it
+	}
+	defer func() { _ = file.Close() }()
+	info, err = file.Stat()
+	if err != nil {
+		return "", nil, fmt.Errorf("stat %s: %w", imagePath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("%s is not a file", imagePath)
+	}
+	path, err = os.Readlink(fmt.Sprintf("/proc/self/fd/%d", file.Fd()))
+	if err != nil {
+		return "", nil, fmt.Errorf("path of %s: %w", imagePath, err)
+	}
+	return path, info, nil
+}
+
+// openInTarget opens only the path, so the file can not be read.
+func (c *Configurator) openInTarget(imagePath string, flags uint64) (*os.File, error) {
+	root, err := os.Open(c.rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("open the target root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	how := unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC | flags, Resolve: unix.RESOLVE_IN_ROOT}
+	fd, err := unix.Openat2(int(root.Fd()), imagePath, &how)
+	// A rename or mount anywhere on the system can disturb the lookup of "..".
+	for retry := 0; errors.Is(err, unix.EAGAIN) && retry < 100; retry++ {
+		fd, err = unix.Openat2(int(root.Fd()), imagePath, &how)
+	}
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller checks for a missing file
+	}
+	return os.NewFile(uintptr(fd), imagePath), nil
 }
 
 // activeSlotUUID returns the file system UUID of the active slot, or "" when
@@ -200,12 +213,27 @@ func (o *Orchestrator) slotUUID(ctx context.Context, dev string) (string, error)
 	text := strings.TrimSpace(string(out))
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 2 && text == "" {
-		return "", nil // nothing found
+		// Nothing found. A read error can end like that too.
+		err = checkReadable(dev)
+		if err == nil {
+			return "", nil
+		}
 	}
 	if err != nil {
 		return "", fmt.Errorf("compare the file system UUIDs of the A/B slots: blkid %s: %s: %w", dev, text, err)
 	}
 	return text, nil
+}
+
+// checkReadable reads the part of dev that has the file system headers.
+func checkReadable(dev string) error {
+	f, err := os.Open(dev) //nolint:gosec // a partition of the target disk
+	if err != nil {
+		return err //nolint:wrapcheck // names the device
+	}
+	defer func() { _ = f.Close() }()
+	_, err = io.Copy(io.Discard, io.LimitReader(f, 1<<20))
+	return err //nolint:wrapcheck // names the device
 }
 
 // abSlotUUID derives the UUID of a slot from the one of the other slot, so a
