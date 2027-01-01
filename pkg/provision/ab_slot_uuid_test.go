@@ -5,6 +5,7 @@ package provision
 import (
 	"cmp"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,10 +27,15 @@ type slotUUIDCommander struct {
 	fsType  string           // default: ext4
 	fail    map[string]error // by tool, or by blkid device
 	wiped   []string
+
+	onTune2fs func()
 }
 
 func (c *slotUUIDCommander) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	device := args[len(args)-1]
+	if name == "tune2fs" && c.onTune2fs != nil {
+		c.onTune2fs()
+	}
 	if err := c.fail[name]; err != nil {
 		return []byte(name + ": refused"), err
 	}
@@ -96,7 +102,11 @@ func TestABSlotUUID(t *testing.T) {
 			mustMkdir(t, filepath.Dir(grubCfg), 0o755)
 			writeFile(t, grubCfg, "search --fs-uuid "+image+"\nlinux root=UUID="+image+"\n")
 
-			if err := o.separateABSlotUUID(context.Background()); err != nil {
+			uuid, err := o.activeSlotUUID(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := o.separateABSlotUUID(context.Background(), uuid); err != nil {
 				t.Fatal(err)
 			}
 			if err := o.replaceABSlotUUID(context.Background()); err != nil {
@@ -127,13 +137,18 @@ func TestABSlotUUIDFailureClearsTarget(t *testing.T) {
 		{name: "btrfs", cmd: slotUUIDCommander{fsType: "btrfs"}, permanent: true},
 		{name: "e2fsck fails", cmd: slotUUIDCommander{fail: map[string]error{"e2fsck": exitError(t, "8")}}},
 		{name: "blkid fails for the target slot", cmd: slotUUIDCommander{fail: map[string]error{"/dev/sda3": exitError(t, "4")}}},
-		{name: "blkid fails for the active slot", cmd: slotUUIDCommander{fail: map[string]error{"/dev/sda2": exitError(t, "4")}}},
+		{name: "canceled", cmd: slotUUIDCommander{fail: map[string]error{"tune2fs": context.Canceled}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := &tc.cmd
 			cmd.mockCommander, cmd.uuids = newMockCommander(), map[string]string{"/dev/sda2": image, "/dev/sda3": image}
 			o := newSlotUUIDOrchestrator(t, abSecureBootConfig(true), cmd)
-			err := o.separateABSlotUUID(context.Background())
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if errors.Is(cmd.fail["tune2fs"], context.Canceled) {
+				cmd.onTune2fs = cancel
+			}
+			err := o.separateABSlotUUID(ctx, image)
 			if err == nil || isPermanent(err) != tc.permanent {
 				t.Fatalf("err = %v, permanent %v; want permanent %v", err, isPermanent(err), tc.permanent)
 			}
@@ -150,8 +165,72 @@ func TestABSlotUUIDFailureClearsTarget(t *testing.T) {
 func TestABSlotUUIDWithoutUUID(t *testing.T) {
 	cmd := &slotUUIDCommander{mockCommander: newMockCommander(), fail: map[string]error{"/dev/sda3": exitError(t, "2")}, uuids: map[string]string{}}
 	o := newSlotUUIDOrchestrator(t, abSecureBootConfig(true), cmd)
-	if err := o.separateABSlotUUID(context.Background()); err != nil || len(cmd.wiped) != 0 {
+	if err := o.separateABSlotUUID(context.Background(), "9a3e62be-0000-4000-8000-000000000001"); err != nil || len(cmd.wiped) != 0 {
 		t.Fatalf("err = %v, wiped %q", err, cmd.wiped)
+	}
+}
+
+// An active slot that blkid cannot read stops the upgrade before the target
+// slot is erased.
+func TestABActiveSlotUUIDIsReadBeforeTheErase(t *testing.T) {
+	withProcCmdline(t, "")
+	dir, esp, active := t.TempDir(), t.TempDir(), t.TempDir()
+	device := filepath.Join(dir, "sda")
+	writeFile(t, device+"2", "")
+	mustMkdir(t, filepath.Join(active, "etc/booty"), 0o755)
+	writeFile(t, filepath.Join(active, "etc/booty/ab-slot.env"), "BOOTY_AB_BOOTED_SLOT=a\n")
+	// The layout check unmounts with the disk manager, so each mount gets a link.
+	oldMount := mountReadOnlyPart
+	mountReadOnlyPart = func(_ context.Context, _ *disk.Manager, dev, mountpoint string) error {
+		src := map[string]string{device + "1": esp, device + "2": active}[dev]
+		return errors.Join(os.Remove(mountpoint), os.Symlink(src, mountpoint))
+	}
+	oldUnmount := unmountPart
+	unmountPart = func(*disk.Manager, string) error { return nil }
+	t.Cleanup(func() { mountReadOnlyPart, unmountPart = oldMount, oldUnmount })
+
+	cmd := &slotUUIDCommander{mockCommander: newMockCommander(), uuids: map[string]string{}, fail: map[string]error{device + "2": exitError(t, "8")}}
+	cmd.setResult("sfdisk --json", sfdiskJSON(t, []disk.Partition{
+		{Node: device + "1", Type: disk.EFISystemPartitionGUID, Name: "BOOTY-EFI"},
+		{Node: device + "2", Type: disk.LinuxFilesystemGUID, Name: "BOOTY-ROOT-A"},
+		{Node: device + "3", Type: disk.LinuxFilesystemGUID, Name: "BOOTY-ROOT-B"},
+		{Node: device + "4", Type: disk.LinuxFilesystemGUID, Name: "BOOTY-STATE"},
+	}), nil)
+	o := newSlotUUIDOrchestrator(t, abSecureBootConfig(true), cmd)
+	o.targetDisk = device
+	err := o.streamABImage(context.Background(), "https://image.example/os.raw", nil)
+	if err == nil || !strings.Contains(err.Error(), "blkid "+device+"2") || len(cmd.wiped) != 0 {
+		t.Fatalf("err = %v, wiped %q", err, cmd.wiped)
+	}
+}
+
+// A grub.cfg that links to the ESP belongs to both slots. With the UUID of
+// the new slot in it, the firmware could start that one.
+func TestReplaceABSlotUUIDLeavesESPAlone(t *testing.T) {
+	const image = "9a3e62be-0000-4000-8000-000000000001"
+	old := sameFileSystem
+	sameFileSystem = func(a, _ string) (bool, error) { return !strings.Contains(a, "/boot/efi/"), nil }
+	t.Cleanup(func() { sameFileSystem = old })
+	for text, wantErr := range map[string]bool{"search --fs-uuid " + image + "\n": true, "distribution\n": false} {
+		cmd := &slotUUIDCommander{mockCommander: newMockCommander(), uuids: map[string]string{"/dev/sda2": image, "/dev/sda3": abSlotUUID(image)}}
+		o := newSlotUUIDOrchestrator(t, abSecureBootConfig(true), cmd)
+		file := filepath.Join(o.config.rootDir, "boot/efi/EFI/ubuntu/grub.cfg")
+		mustMkdir(t, filepath.Dir(file), 0o755)
+		mustMkdir(t, filepath.Join(o.config.rootDir, "boot/grub"), 0o755)
+		writeFile(t, file, text)
+		if err := os.Symlink("../efi/EFI/ubuntu/grub.cfg", filepath.Join(o.config.rootDir, "boot/grub/grub.cfg")); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := o.replaceABSlotUUID(context.Background()); (err != nil) != wantErr {
+			t.Errorf("%q: err = %v", text, err)
+		}
+		if after, err := os.Stat(file); err != nil || !os.SameFile(before, after) {
+			t.Errorf("%q: the file on the ESP was replaced (%v)", text, err)
+		}
 	}
 }
 
@@ -167,6 +246,7 @@ func TestReplaceABSlotUUID(t *testing.T) {
 	}{
 		{name: "relative link", link: "image.cfg", file: "boot/grub/image.cfg"},
 		{name: "absolute link", link: "/boot/grub2/grub.cfg", file: "boot/grub2/grub.cfg"},
+		{name: "broken link", link: "missing.cfg", file: "boot/grub/image.cfg", wantErr: true},
 		{name: "link loop", link: "grub.cfg", file: "boot/grub/image.cfg", wantErr: true},
 		{name: "blkid fails", link: "image.cfg", file: "boot/grub/image.cfg", fail: exitError(t, "4"), wantErr: true},
 	} {

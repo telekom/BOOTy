@@ -56,6 +56,7 @@ func TestPointFirmwareToActiveSlot(t *testing.T) {
 		{name: "incomplete", marker: "bb", cfg: complete[:len(complete)-9], want: "bb", wantCfg: grubHandoffConfig(grubMarkerPrefix + "bb"), espWritten: true},
 		{name: "incomplete marker path", marker: "bb", cfg: complete[:strings.Index(complete, "grub-target-")], want: "bb", wantCfg: grubHandoffConfig(grubMarkerPrefix + "bb"), espWritten: true},
 		{name: "incomplete command", marker: "bb", cfg: complete[:12], want: "bb", wantCfg: grubHandoffConfig(grubMarkerPrefix + "bb"), espWritten: true},
+		{name: "incomplete trial", marker: "bb", cfg: abTrialConfig("", "")[:60], want: "bb", wantCfg: grubHandoffConfig(grubMarkerPrefix + "bb"), espWritten: true},
 		{name: "empty", cfg: "", want: "cc", wantCfg: grubHandoffConfig(grubMarkerPrefix + "cc"), slotWritten: true, espWritten: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

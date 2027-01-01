@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 var errSameSlotUUID = errors.New("the image has the file system UUID of the active A/B slot, and BOOTy cannot change it; give the image its own UUID")
@@ -23,8 +24,9 @@ var errSameSlotUUID = errors.New("the image has the file system UUID of the acti
 //
 // It is the last part of stream-image: if it fails, it clears the target slot,
 // so that the active slot still boots, and a resumed run writes it again.
-func (o *Orchestrator) separateABSlotUUID(ctx context.Context) error {
-	err := o.changeTargetSlotUUID(ctx)
+// active is from activeSlotUUID.
+func (o *Orchestrator) separateABSlotUUID(ctx context.Context, active string) error {
+	err := o.changeTargetSlotUUID(ctx, active)
 	if err == nil {
 		return nil
 	}
@@ -35,9 +37,12 @@ func (o *Orchestrator) separateABSlotUUID(ctx context.Context) error {
 	return err
 }
 
-func (o *Orchestrator) changeTargetSlotUUID(ctx context.Context) error {
-	target, active, err := o.abSlotUUIDs(ctx)
-	if err != nil || target == "" || target != active {
+func (o *Orchestrator) changeTargetSlotUUID(ctx context.Context, active string) error {
+	if active == "" {
+		return nil
+	}
+	target, err := o.slotUUID(ctx, o.rootPartition)
+	if err != nil || target != active {
 		return err
 	}
 	fsType, err := o.disk.FilesystemType(ctx, o.rootPartition)
@@ -54,6 +59,9 @@ func (o *Orchestrator) changeTargetSlotUUID(ctx context.Context) error {
 	}
 	uuid := abSlotUUID(active)
 	out, err := o.disk.Run(ctx, "tune2fs", "-U", uuid, o.rootPartition)
+	if ctx.Err() != nil {
+		return fmt.Errorf("tune2fs %s: %w", o.rootPartition, ctx.Err())
+	}
 	if err != nil {
 		return &PermanentError{Err: fmt.Errorf("%w: tune2fs %s: %s: %w", errSameSlotUUID, o.rootPartition, strings.TrimSpace(string(out)), err)}
 	}
@@ -65,8 +73,12 @@ func (o *Orchestrator) changeTargetSlotUUID(ctx context.Context) error {
 // the image, for an image without update-grub (GRUB_CMDLINE_MODE=legacy).
 // BOOTy generates /etc/fstab and root= with the partition label.
 func (o *Orchestrator) replaceABSlotUUID(ctx context.Context) error {
-	target, active, err := o.abSlotUUIDs(ctx)
-	if err != nil || active == "" || target != abSlotUUID(active) {
+	active, err := o.activeSlotUUID(ctx)
+	if err != nil || active == "" {
+		return err
+	}
+	target, err := o.slotUUID(ctx, o.rootPartition)
+	if err != nil || target != abSlotUUID(active) {
 		return err
 	}
 	path, info, err := o.config.targetFile("/boot/grub/grub.cfg")
@@ -80,21 +92,44 @@ func (o *Orchestrator) replaceABSlotUUID(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read grub.cfg of the target slot: %w", err)
 	}
+	if !bytes.Contains(text, []byte(active)) {
+		return nil
+	}
+	// The ESP is mounted at /boot/efi. What is there starts the active slot.
+	if same, err := sameFileSystem(path, o.config.rootDir); err != nil {
+		return err
+	} else if !same {
+		return fmt.Errorf("grub.cfg of the image links to %s, which is not in the target slot", path)
+	}
 	if err := writeFileAtomic(path, bytes.ReplaceAll(text, []byte(active), []byte(target)), info.Mode().Perm()); err != nil {
 		return fmt.Errorf("write grub.cfg of the target slot: %w", err)
 	}
 	return nil
 }
 
+// sameFileSystem is replaced by tests.
+var sameFileSystem = func(a, b string) (bool, error) {
+	var sa, sb syscall.Stat_t
+	if err := errors.Join(syscall.Stat(a, &sa), syscall.Stat(b, &sb)); err != nil {
+		return false, fmt.Errorf("compare the file systems of %s and %s: %w", a, b, err)
+	}
+	return sa.Dev == sb.Dev, nil
+}
+
 // targetFile returns the regular file below the target root that imagePath
-// names. It follows symlinks of the file like a chroot.
+// names. It follows symlinks of the file like a chroot. The error satisfies
+// os.IsNotExist only when there is nothing at imagePath, not for a link that
+// leads nowhere.
 func (c *Configurator) targetFile(imagePath string) (path string, info os.FileInfo, err error) {
-	for range 10 {
+	for links := range 10 {
 		path, err = c.targetPath(imagePath)
 		if err != nil {
 			return "", nil, err
 		}
 		info, err = os.Lstat(path)
+		if err != nil && links > 0 {
+			return "", nil, fmt.Errorf("broken symlink: %w", err) // os.IsNotExist does not unwrap it
+		}
 		if err != nil {
 			return "", nil, err //nolint:wrapcheck // the caller checks for a missing file
 		}
@@ -113,32 +148,35 @@ func (c *Configurator) targetFile(imagePath string) (path string, info os.FileIn
 	return "", nil, fmt.Errorf("too many symlinks at %s", imagePath)
 }
 
-// abSlotUUIDs returns the file system UUIDs of the two slots, "" for a file
-// system without one (squashfs), or "" for both when the run is not an A/B
-// upgrade.
-func (o *Orchestrator) abSlotUUIDs(ctx context.Context) (target, active string, err error) {
+// activeSlotUUID returns the file system UUID of the active slot, or "" when
+// the run is not an A/B upgrade. An upgrade reads it before it erases the
+// target slot.
+func (o *Orchestrator) activeSlotUUID(ctx context.Context) (string, error) {
 	if !o.isABImageMode() || !o.cfg.Provision.AB.PreserveExisting {
-		return "", "", nil
+		return "", nil
 	}
-	device, err := abSlotPartitionDevice(o.targetDisk, o.cfg.Provision.AB.WithDefaults().ActiveSlot)
+	device, err := o.activeSlotDevice()
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	uuids := make([]string, 0, 2)
-	for _, dev := range []string{o.rootPartition, device} {
-		// -p reads the device and says so when it cannot; without it, blkid
-		// ends with the same code 2 and no text in both cases.
-		out, err := o.disk.Run(ctx, "blkid", "-p", "-s", "UUID", "-o", "value", dev)
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 2 && len(bytes.TrimSpace(out)) == 0 {
-			err = nil // nothing found
-		}
-		if err != nil {
-			return "", "", fmt.Errorf("compare the file system UUIDs of the A/B slots: blkid %s: %s: %w", dev, strings.TrimSpace(string(out)), err)
-		}
-		uuids = append(uuids, strings.TrimSpace(string(out)))
+	return o.slotUUID(ctx, device)
+}
+
+// slotUUID returns the UUID of the file system on dev, "" for one without
+// (squashfs).
+func (o *Orchestrator) slotUUID(ctx context.Context, dev string) (string, error) {
+	// -p reads the device and says so when it cannot; without it, blkid ends
+	// with the same code 2 and no text in both cases.
+	out, err := o.disk.Run(ctx, "blkid", "-p", "-s", "UUID", "-o", "value", dev)
+	text := strings.TrimSpace(string(out))
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 2 && text == "" {
+		return "", nil // nothing found
 	}
-	return uuids[0], uuids[1], nil
+	if err != nil {
+		return "", fmt.Errorf("compare the file system UUIDs of the A/B slots: blkid %s: %s: %w", dev, text, err)
+	}
+	return text, nil
 }
 
 // abSlotUUID derives the UUID of a slot from the one of the other slot, so a

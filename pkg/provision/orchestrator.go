@@ -2099,6 +2099,10 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	if err := o.pointFirmwareToActiveSlot(ctx); err != nil {
 		return fmt.Errorf("keep the active A/B slot bootable before the target slot is written: %w", err)
 	}
+	activeUUID, err := o.activeSlotUUID(ctx)
+	if err != nil {
+		return err
+	}
 	if err := o.prepareABTargetSlot(ctx); err != nil {
 		return err
 	}
@@ -2108,7 +2112,7 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	if err := image.StreamAB(ctx, bestURL, targets, opts...); err != nil {
 		return classifyImageStreamError(bestURL, err)
 	}
-	return o.separateABSlotUUID(ctx)
+	return o.separateABSlotUUID(ctx, activeUUID)
 }
 
 func (o *Orchestrator) abStreamTargets() image.ABTargets {

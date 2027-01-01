@@ -236,19 +236,21 @@ Images that were made from one base image have the same file system UUID. The
 `grub.cfg` of a slot finds its root by this UUID, so GRUB could load the kernel
 of the other slot, or stop because that slot has no such kernel. If the UUIDs
 are equal, `stream-image` checks the new slot with `e2fsck` after the write and
-gives it its own UUID (`tune2fs -U`).
-`update-grub` then writes the new UUID into `grub.cfg`. BOOTy changes a
-`grub.cfg` that the image already has, for images without `update-grub`. It
-follows a symlink to another file in the image.
-`/etc/fstab` and `root=` use the partition label.
+gives it its own UUID (`tune2fs -U`). `update-grub` then writes the new UUID into
+`grub.cfg`. BOOTy changes a `grub.cfg` that the image already has, for images
+without `update-grub`. It follows a symlink to another file in the image. The
+upgrade fails when the link leads nowhere, or to the ESP and the file there has
+the UUID of the active slot. `/etc/fstab` and `root=` use the partition label.
 
 Limits:
 
 - This works only for ext2/3/4. BOOTy cannot change the UUID of XFS and btrfs,
   and `tune2fs` refuses some ext4 file systems, for example with the
   `stable_inodes` feature. The upgrade then fails with `BOOTY-IMG-009`, and
-  BOOTy clears the target slot, so that the active slot still boots. Give each
-  such image its own UUID.
+  BOOTy clears the target slot, so that the active slot still boots. **Build
+  each such image with its own UUID**: a new one for each image version, from
+  `mkfs`, or from `xfs_admin -U generate`, `btrfstune -u` or `tune2fs -U random`
+  on the unmounted file system. Then make the `grub.cfg` of the image again.
 - If the power fails after the start of the image write and before the new slot
   has its own UUID, GRUB can find the unfinished slot first. The active slot
   then may not boot until the upgrade runs again. Images with different UUIDs do
