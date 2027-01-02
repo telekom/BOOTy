@@ -49,8 +49,8 @@ func hasCall(calls []mockCall, name, args string) bool {
 }
 
 // Legacy evidence: provision.sh calls wipe_all_disks (common.sh:383-417),
-// which runs blkdiscard on NVMe disks and wipefs -af on every disk. A
-// failure is logged and the run continues. WIPE_ALL_DISKS=true with
+// which runs blkdiscard on NVMe disks and wipefs -af on every disk. It tries
+// every disk; a failure fails a deprovision. WIPE_ALL_DISKS=true with
 // DISCARD_NVME=true selects it, and so does the CAPRF_LEGACY_COMPAT preset.
 func TestWipeDisksWipeAllDisksWipesEveryDisk(t *testing.T) {
 	for _, mode := range []string{"provision", "deprovision"} {
@@ -67,8 +67,14 @@ func TestWipeDisksWipeAllDisksWipesEveryDisk(t *testing.T) {
 				}
 				cmd.setResult("wipefs -af", nil, errors.New("defect disk"))
 
-				if err := o.wipeOrSecureEraseDisks(context.Background()); err != nil {
+				err := o.wipeOrSecureEraseDisks(context.Background())
+				if mode == "provision" && err != nil {
 					t.Fatalf("wipeOrSecureEraseDisks() = %v, want nil like the legacy script", err)
+				}
+				for _, dev := range []string{"/dev/nvme0n1", "/dev/sda"} {
+					if mode == "deprovision" && (err == nil || !strings.Contains(err.Error(), dev+": ")) {
+						t.Fatalf("wipeOrSecureEraseDisks() = %v, want an error that names %s", err, dev)
+					}
 				}
 				for _, want := range []struct{ name, args string }{
 					{"blkdiscard", "/dev/nvme0n1"},

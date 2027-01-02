@@ -1494,14 +1494,13 @@ func (o *Orchestrator) usesWipeAllDisks() bool {
 }
 
 // wipeAllDisks discards NVMe disks with DISCARD_NVME and wipes every disk.
-// Like the legacy script it logs failed disk wipes and goes on; see
-// bestEffortWipeAll for the failures that stop the run.
+// See wipeEveryDisk for the failures that stop the run.
 func (o *Orchestrator) wipeAllDisks(ctx context.Context) error {
 	o.log.Info("wiping all disks")
 	if config.BoolOr(o.cfg.Provision.Disk.DiscardNVMe, false) {
 		o.disk.DiscardNVMeDisks(ctx)
 	}
-	return o.bestEffortWipeAll(ctx)
+	return o.wipeEveryDisk(ctx)
 }
 
 func allowsWholeDiskDeprovisionWipe(mode string) bool {

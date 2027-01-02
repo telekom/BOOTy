@@ -22,8 +22,8 @@ import (
 // Deprovision runs the deprovisioning pipeline.
 // Mode "soft-deprovision" (or "soft") renames grub.cfg to make the system unbootable.
 // Mode "deprovision" or "hard" (default) wipes all disks and removes EFI boot entries.
-// Mode "decommission" wipes all disks and removes all EFI boot entries on a
-// best-effort basis, so defect or missing devices do not stop it.
+// Mode "decommission" removes all EFI boot entries on a best-effort basis and
+// wipes all disks. It tries every disk; a failed wipe fails the run.
 func (o *Orchestrator) Deprovision(ctx context.Context) error {
 	defer watchdog.Idle()
 	mode := o.cfg.Mode
@@ -70,10 +70,12 @@ func (o *Orchestrator) deprovisionSteps(mode string) []Step {
 		steps = append(steps, Step{"soft-deprovision", o.softDeprovision})
 	case "decommission":
 		steps = append(steps,
-			Step{"crypto-erase", o.cryptoErase},
-			Step{"decommission-wipe", o.decommissionWipe},
+			// Before the wipe, so the installed OS does not boot again when
+			// the wipe of a disk fails the run.
 			Step{"mount-efivarfs", o.mountEFIVarsBestEffort},
 			Step{"remove-all-efi-entries", o.removeAllEFIBootEntries},
+			Step{"crypto-erase", o.cryptoErase},
+			Step{"decommission-wipe", o.decommissionWipe},
 		)
 	default:
 		steps = append(steps,
@@ -162,8 +164,9 @@ func (o *Orchestrator) hardDeprovisionWipes() (bool, error) {
 	return true, nil
 }
 
-// decommissionWipe matches decommission_wipe in the CAPRF legacy
-// deprovision.sh: wipe every disk, log failures and continue.
+// decommissionWipe wipes every disk, like decommission_wipe in the CAPRF
+// legacy deprovision.sh. A failed LVM or RAID stop is logged; a disk that could
+// not be wiped fails the run.
 func (o *Orchestrator) decommissionWipe(ctx context.Context) error {
 	o.waitForDisks(ctx, "", "")
 	if err := o.disk.DisableLVM(ctx); err != nil {
@@ -176,21 +179,22 @@ func (o *Orchestrator) decommissionWipe(ctx context.Context) error {
 		// wipe_all_disks discards NVMe disks before the signature wipe.
 		o.disk.DiscardNVMeDisks(ctx)
 	}
-	if err := o.bestEffortWipeAll(ctx); err != nil {
+	if err := o.wipeEveryDisk(ctx); err != nil {
 		return err
 	}
 	o.log.Info("decommission: disk wipe complete")
 	return nil
 }
 
-// bestEffortWipeAll wipes every disk like the legacy wipe_all_disks: a
-// failed disk wipe is logged and the run goes on. A failed in-use check, or
-// every disk in use, fails the run: then BOOTy can not tell what it wiped.
-func (o *Orchestrator) bestEffortWipeAll(ctx context.Context) error {
+// wipeEveryDisk wipes every disk, like the legacy wipe_all_disks. It tries all
+// disks. A deprovision then fails with an error that names the disks that were
+// not wiped; provisioning logs them and goes on. A failed in-use check, or every
+// disk in use, always fails the run: then BOOTy can not tell what it wiped.
+func (o *Orchestrator) wipeEveryDisk(ctx context.Context) error {
 	skipped, err := o.disk.WipeAllDisks(ctx)
 	o.skippedDisks = skipped
 	switch {
-	case errors.Is(err, disk.ErrInUseCheck), errors.Is(err, disk.ErrAllDisksInUse):
+	case err != nil && config.IsDeprovisionMode(o.cfg.Mode), errors.Is(err, disk.ErrInUseCheck), errors.Is(err, disk.ErrAllDisksInUse):
 		return err
 	case err != nil:
 		o.log.Warn("disk wipe failed, continuing", "error", err)

@@ -29,8 +29,8 @@ func guardedOrchestrator(t *testing.T, cfg *config.MachineConfig) *Orchestrator 
 	return o
 }
 
-// decommission and WIPE_ALL_DISKS log failed disk wipes and go on, but a
-// failed in-use check stops the run.
+// A failed in-use check stops the run, also in provisioning with
+// WIPE_ALL_DISKS, which logs failed disk wipes and goes on.
 func TestWipeAllFailsWhenTheInUseCheckFails(t *testing.T) {
 	if err := guardedOrchestrator(t, &config.MachineConfig{Mode: "decommission"}).decommissionWipe(context.Background()); !errors.Is(err, disk.ErrInUseCheck) {
 		t.Fatalf("decommissionWipe() = %v, want ErrInUseCheck", err)

@@ -223,7 +223,9 @@ func (m *Manager) WipeFilesystemSignatures(ctx context.Context, device string) e
 }
 
 // WipeAllDisks wipes all block devices excluding loop and CD-ROM, like
-// WipeDisk. It skips a disk that is in use and returns the skipped disks.
+// WipeDisk. It skips a disk that is in use and returns the skipped disks. A
+// removable drive without a medium (card reader, BMC virtual floppy) has
+// nothing to wipe and is left out.
 // It fails when a disk could not be checked (ErrInUseCheck), when every
 // disk was skipped (ErrAllDisksInUse) or when a wipe failed.
 func (m *Manager) WipeAllDisks(ctx context.Context) (skipped []string, err error) {
@@ -250,6 +252,10 @@ func (m *Manager) WipeAllDisks(ctx context.Context) (skipped []string, err error
 		}
 		if skip {
 			skipped = append(skipped, dev)
+			continue
+		}
+		if size, err := m.readDiskSizeBytes(name); err == nil && size == 0 && m.isRemovableMedia(name) {
+			slog.Warn("skipping removable media device", "device", dev)
 			continue
 		}
 		slog.Info("wiping disk", "device", dev)
