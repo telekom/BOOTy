@@ -129,6 +129,8 @@ var failureCodes = []FailureCode{
 	{"BOOTY-EFI-011", ClassPermanent, "enroll-module-signing-key", "Enrolling the module signing key failed."},
 
 	{"BOOTY-OS-001", ClassConfig, "configure-overlayfs", "Overlay file system configuration failed."},
+	{"BOOTY-OS-017", ClassHardware, "keep-ab-node-identity", "Copying the identity of the node from the active A/B slot failed. The active slot is unchanged."},
+	{"BOOTY-OS-018", ClassPermanent, AnyStep, "An A/B upgrade with AB_CONFIRM cannot keep the node: it is a control plane node, or a file of its identity in the active slot is a link. No slot was changed."},
 	{"BOOTY-OS-002", ClassConfig, "set-hostname", "Setting the host name failed."},
 	{"BOOTY-OS-003", ClassConfig, "copy-provisioner-files", "Copying provisioner files failed."},
 	{"BOOTY-OS-004", ClassConfig, "configure-dns", "DNS configuration failed."},
@@ -204,6 +206,7 @@ var sentinelCodes = []struct {
 	{errESPTooSmall, "BOOTY-EFI-017"},
 	{errABSlotNotActive, "BOOTY-EFI-018"},
 	{errNoABConfirm, "BOOTY-EFI-021"},
+	{errNodeNotKept, "BOOTY-OS-018"},
 	{image.ErrQCOW2BootLoader, codeNoSignedLoader},
 	{ErrVerifyRebootUnsupported, codeVerifyReboot},
 	{timesync.ErrNoTime, CodeNoTime},

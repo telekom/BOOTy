@@ -355,8 +355,55 @@ Compare `bootID` with `nodeInfo.bootID` of the Node: an older report stays there
 until the service of the running slot writes a new one. Whoever starts upgrades must
 set the next `AB_ACTIVE_SLOT` to the confirmed slot.
 
-The new slot does not have the kubelet identity of the active one, so the node must
-join the cluster again during the upgrade.
+### Identity of the Node
+
+An upgrade with `AB_CONFIRM` keeps the node: BOOTy copies these files from the active
+slot into the new one, with owners, modes and links. The active slot stays unchanged.
+
+| Files | Purpose |
+| --- | --- |
+| `/etc/kubernetes/kubelet.conf`, `/etc/kubernetes/pki`, `/var/lib/kubelet/pki` | Access of the kubelet to the cluster |
+| `/var/lib/kubelet/config.yaml`, `/var/lib/kubelet/kubeadm-flags.env` | Configuration from `kubeadm join` |
+| `/etc/machine-id` | Machine ID |
+| `/etc/ssh/ssh_host_*` | SSH host keys. BOOTy removes the ones of the image, and sets `ssh_deletekeys: false` for cloud-init |
+
+Files that the provisioner or the machine configuration writes replace the copied ones.
+
+BOOTy then writes the empty file `/etc/booty/ab-node-joined`. When this file exists,
+the join command of the machine must only restart the kubelet:
+
+```sh
+if [ -e /etc/booty/ab-node-joined ]; then systemctl restart kubelet; else kubeadm join ...; fi
+```
+
+`kubeadm join` also restarts the kubelet. Without the restart, a kubelet that started
+before an earlier command set the host name keeps the wrong node name, and the slot is
+never healthy.
+
+If `kubelet.conf` in the active slot is missing, empty or a link, the new slot must join. BOOTy
+then does not write this file and copies only the machine ID and the SSH host keys:
+`kubeadm join` refuses an existing `/etc/kubernetes/pki/ca.crt`.
+
+Limits:
+
+- **Container images, `emptyDir` volumes and all other local data are not kept.** The
+  kubelet pulls the images again. The old data stays in the other slot until the next
+  upgrade erases it.
+- BOOTy refuses the upgrade before it changes a slot (`BOOTY-OS-018`) when one of the
+  other files or directories in the table, `/etc/kubernetes` or `/etc/ssh` is a link.
+- An image made from a node must not contain `kubelet.conf` and `/etc/kubernetes/pki/ca.crt`:
+  BOOTy does not remove them when the new slot must join, and `kubeadm join` refuses them.
+- Static pod manifests (`/etc/kubernetes/manifests`) are not copied. They must be in the
+  image or in the configuration of the machine.
+- User data with `ssh_deletekeys: true` wins over the setting of BOOTy, and cloud-init
+  then makes new SSH host keys.
+- The new image must work with the kubelet configuration of the old one. An upgrade to
+  another Kubernetes minor version needs the steps of `kubeadm upgrade node`, which
+  BOOTy does not run.
+- This is for worker nodes. BOOTy does not copy the etcd data and the static pods of a
+  control plane node, and refuses its upgrade before it changes a slot
+  (`BOOTY-OS-018`): when the active slot has `etcd.yaml` or `kube-apiserver.yaml` in
+  `/etc/kubernetes/manifests`, or `/var/lib/etcd/member`. Replace such a node instead.
 
 ### Repair of a Replaced grub.cfg
 
