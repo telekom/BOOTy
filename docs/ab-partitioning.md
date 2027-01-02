@@ -211,9 +211,9 @@ Before BOOTy changes the inactive slot, it checks the disk:
    The run then fails with `BOOTY-EFI-018`. So use `AB_CONFIRM` in every upgrade
    after the first one: a new slot without it is never selected, and the next
    upgrade from it is refused.
-   When `EFI/<vendor>` has a shim and GRUB, a `grub.cfg` of the distribution there
-   must be the one of `grub-install` and name the file system of `activeSlot`.
-   BOOTy then replaces it, also with Secure Boot off.
+   A `grub.cfg` of the distribution in `EFI/BOOT`, or next to a shim and GRUB in
+   `EFI/<vendor>`, must be the one of `grub-install` and name the file system of
+   `activeSlot`. BOOTy then replaces it, also with Secure Boot off.
 
 If `root=` does not identify an A/B slot, for example after a virtual-media
 boot, BOOTy skips check 3 and relies on check 4. A stale `AB_ACTIVE_SLOT`
@@ -317,7 +317,9 @@ then returns after the timeout.
 
 When the Node is healthy, the service sets `booty_slot` to its own slot. Before, it
 checks that a boot would follow this value: each `grub.cfg` that the loader can read is the one of BOOTy,
-the environment file is valid, and the running slot has its marker.
+the environment file is valid, and the running slot has its marker. In a slot that
+is selected already, it clears a `booty_try` that GRUB could not clear, so the other
+slot does not start at a later boot.
 
 If the Node is not healthy `AB_CONFIRM_TIMEOUT_SECONDS` after the start of the
 kernel, the service reboots, and the active slot starts. It does this once for

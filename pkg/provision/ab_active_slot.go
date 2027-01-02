@@ -116,17 +116,17 @@ func installABLoaderConfig(esp string, loader *abLoader, signed bool) error {
 
 // abLoader is what selects the slot on the ESP of an installed host.
 type abLoader struct {
-	// configs are the grub.cfg files of BOOTy by their path on the ESP, and the
-	// one next to the shim and GRUB of a distribution. Any other file is from a
-	// distribution and not used.
+	// configs are the grub.cfg files of BOOTy by their path on the ESP, the one
+	// in EFI/BOOT and the one next to the shim and GRUB of a distribution. Any
+	// other file is from a distribution and not used.
 	configs map[string][]byte
 	// id is the id of the installation, or "" for one of an earlier BOOTy.
 	id string
 	// selection is empty when the ESP has no valid one.
 	selection abslot.Selection
-	// foreign is the grub.cfg of the vendor when an update of the
-	// distribution replaced the one of BOOTy.
-	foreign []byte
+	// foreign are the files of configs that are not from BOOTy, because an
+	// update of the distribution replaced them.
+	foreign [][]byte
 }
 
 func (l *abLoader) outdated() bool {
@@ -137,6 +137,9 @@ func (l *abLoader) outdated() bool {
 	}
 	return false
 }
+
+// oldMarker is the marker file in the grub.cfg of an earlier BOOTy.
+var oldMarker = regexp.MustCompile(`^` + abslot.MarkerPrefix + `[0-9a-f]+$`)
 
 // modified reports whether a grub.cfg can start another slot than the selection
 // says: anything but the generated text, or a cut-off start of it or of the one
@@ -149,6 +152,9 @@ func (l *abLoader) modified() bool {
 		got := strings.Trim(string(text), "\x00 \n")
 		_, rest, _ := strings.Cut(got, "--file ")
 		marker, _, _ := strings.Cut(rest, "\n")
+		if !oldMarker.MatchString(marker) && !strings.HasPrefix(abslot.MarkerPrefix, marker) { //nolint:gocritic // a marker that is cut off
+			marker = "" // could hold a second command
+		}
 		old := strings.TrimSpace(abslot.HandoffConfig(marker))
 		if !strings.HasPrefix(abslot.GRUBConfig(l.id), got) && (got == old || !strings.HasPrefix(old, got)) {
 			return true
@@ -166,7 +172,7 @@ func (o *Orchestrator) readABLoader(ctx context.Context) (*abLoader, error) {
 		if len(l.configs) == 0 {
 			return nil
 		}
-		if err := l.readVendorConfig(esp); err != nil {
+		if err := l.readReplacedConfigs(esp); err != nil {
 			return err
 		}
 		if l.id == "" {
@@ -220,22 +226,32 @@ func (l *abLoader) readConfigs(esp string) error {
 var distributionConfig = regexp.MustCompile(`^search\.fs_uuid ([0-9a-fA-F-]+) root[\w,./ -]*\n` +
 	`set prefix=\(\$root\)'?/boot/grub'?\nconfigfile \$prefix/grub\.cfg\n*$`)
 
-// readVendorConfig reads the grub.cfg next to the shim and GRUB of a
-// distribution. The firmware can start these also on a host with the unsigned
-// loader, after grub-install in the installed system.
-func (l *abLoader) readVendorConfig(esp string) error {
+// readReplacedConfigs reads the grub.cfg files that the firmware path uses also
+// when they are not from BOOTy: the one in EFI/BOOT, and the one next to the
+// shim and GRUB of a distribution. The firmware can start these also on a host
+// with the unsigned loader, after grub-install in the installed system.
+func (l *abLoader) readReplacedConfigs(esp string) error {
 	vendor, err := signedLoaderVendor(esp, "", runtime.GOARCH)
-	if err != nil || vendor == "" {
+	if err != nil {
 		return err
 	}
-	path := filepath.Join("EFI", vendor, "grub.cfg")
-	text, err := os.ReadFile(filepath.Join(esp, path)) //nolint:gosec // as in readABLoader
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("read the GRUB configuration of %s: %w", vendor, err)
-	}
-	l.configs[path] = text
-	if !isGRUBHandoff(text) {
-		l.foreign = text
+	for _, dir := range []string{"BOOT", vendor} {
+		if dir == "" {
+			continue
+		}
+		path := filepath.Join("EFI", dir, "grub.cfg")
+		text, err := os.ReadFile(filepath.Join(esp, path)) //nolint:gosec // as in readConfigs
+		missing := errors.Is(err, fs.ErrNotExist)
+		if err != nil && !missing {
+			return fmt.Errorf("read the GRUB configuration in EFI/%s: %w", dir, err)
+		}
+		if missing && dir == "BOOT" {
+			continue // the signed GRUB uses the one of the vendor
+		}
+		l.configs[path] = text
+		if !isGRUBHandoff(text) {
+			l.foreign = append(l.foreign, text)
+		}
 	}
 	return nil
 }
@@ -260,8 +276,10 @@ func (o *Orchestrator) requireSelectedSlot(ctx context.Context, loader *abLoader
 		if err != nil {
 			return err
 		}
-		if m := distributionConfig.FindSubmatch(loader.foreign); m == nil || uuid == "" || string(m[1]) != uuid {
-			started = "unknown, the distribution replaced EFI/<vendor>/grub.cfg"
+		for _, text := range loader.foreign {
+			if m := distributionConfig.FindSubmatch(text); m == nil || uuid == "" || string(m[1]) != uuid {
+				started = "unknown, the distribution replaced a grub.cfg on the EFI system partition"
+			}
 		}
 	}
 	if loader.modified() {

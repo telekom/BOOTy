@@ -78,10 +78,24 @@ func (h *LinuxHost) Slot() (Slot, error) {
 	if h.slot.UpgradeID, err = upgradeID(filepath.Join(h.root(), abslot.StateFile)); err != nil {
 		return h.slot, err
 	}
-	var selected string
-	h.id, selected, err = checkLoader(h.esp(), h.root(), h.slot.Name)
-	h.slot.Selected = selected == h.slot.Name
+	h.id, h.slot.Selected, err = checkSelected(h.esp(), h.root(), h.slot.Name)
 	return h.slot, err
+}
+
+// checkSelected is checkLoader and reports whether the firmware starts the
+// running slot. It ends the trial of the other slot that GRUB could not start,
+// because it could not clear booty_try: the next firmware boot would start it.
+func checkSelected(esp, root, running string) (id string, selected bool, err error) {
+	id, sel, err := checkLoader(esp, root, running)
+	if err != nil || sel.Slot != running {
+		return id, false, err
+	}
+	if sel.Try != "" {
+		if err := abslot.WriteSelection(esp, id, abslot.Selection{Slot: running}); err != nil {
+			return id, false, fmt.Errorf("%w: end the trial of the other slot: %w", ErrLoader, err)
+		}
+	}
+	return id, true, nil
 }
 
 const mountFlags = unix.MS_NODEV | unix.MS_NOSUID | unix.MS_NOEXEC
@@ -160,32 +174,32 @@ func recordReboot(path string, slot Slot) error {
 // checkLoader verifies that a firmware boot follows the selection: the
 // grub.cfg files that the loader reads are the ones of BOOTy, the selection is
 // valid and the running slot has its marker. It returns the installation and
-// the selected slot.
-func checkLoader(esp, root, running string) (id, selected string, err error) {
+// the selection.
+func checkLoader(esp, root, running string) (id string, sel abslot.Selection, err error) {
 	boot := filepath.Join(esp, "EFI", "BOOT")
 	text, err := os.ReadFile(filepath.Join(boot, "grub.cfg")) //nolint:gosec // on the ESP, which has no symlinks
 	if err != nil {
-		return "", "", fmt.Errorf("%w: %w", ErrLoader, err)
+		return "", sel, fmt.Errorf("%w: %w", ErrLoader, err)
 	}
 	id = abslot.InstallationID(text)
 	if id == "" || string(text) != abslot.GRUBConfig(id) {
-		return "", "", fmt.Errorf("%w: EFI/BOOT/grub.cfg is not the one of BOOTy", ErrLoader)
+		return "", sel, fmt.Errorf("%w: EFI/BOOT/grub.cfg is not the one of BOOTy", ErrLoader)
 	}
 	if err := checkVendorConfig(esp, text); err != nil {
-		return "", "", fmt.Errorf("%w: %w", ErrLoader, err)
+		return "", sel, fmt.Errorf("%w: %w", ErrLoader, err)
 	}
-	sel, err := abslot.ReadSelection(esp, id)
+	sel, err = abslot.ReadSelection(esp, id)
 	if err != nil {
-		return "", "", fmt.Errorf("%w: %w", ErrLoader, err)
+		return "", sel, fmt.Errorf("%w: %w", ErrLoader, err)
 	}
 	marked, err := abslot.HasMarker(root, abslot.Marker(id, running))
 	if err != nil {
-		return "", "", fmt.Errorf("%w: %w", ErrLoader, err)
+		return "", sel, fmt.Errorf("%w: %w", ErrLoader, err)
 	}
 	if !marked {
-		return "", "", fmt.Errorf("%w: the running slot has no marker file", ErrLoader)
+		return "", sel, fmt.Errorf("%w: the running slot has no marker file", ErrLoader)
 	}
-	return id, sel.Slot, nil
+	return id, sel, nil
 }
 
 // checkVendorConfig verifies the grub.cfg next to the shim and GRUB of a

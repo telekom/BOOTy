@@ -230,45 +230,50 @@ func TestPointFirmwareRefusesOtherSlot(t *testing.T) {
 	}
 }
 
-// A package update can replace the grub.cfg of the vendor. A signed GRUB can
-// read it instead of the one in EFI/BOOT, and with the unsigned loader the
-// firmware can start the GRUB of the vendor. The active slot is b.
-func TestPointFirmwareVendorConfig(t *testing.T) {
+// A package update can replace the grub.cfg of the vendor or the one in EFI/BOOT.
+// A signed GRUB can read either, and with the unsigned loader the firmware can
+// start the GRUB of the vendor. The active slot is b.
+func TestPointFirmwareReplacedConfig(t *testing.T) {
 	const active, other = "9a3e62be-0000-4000-8000-00000000000b", "9a3e62be-0000-4000-8000-00000000000a"
 	starts := func(uuid string) string {
 		return "search.fs_uuid " + uuid + " root hd0,gpt2 \nset prefix=($root)'/boot/grub'\nconfigfile $prefix/grub.cfg\n"
 	}
 	for _, tc := range []struct {
-		name, vendorCfg string
-		confirm         string
-		refused         bool
+		name, cfg string
+		confirm   string
+		refused   bool
 	}{
-		{name: "of BOOTy", vendorCfg: abslot.GRUBConfig("aa"), confirm: "node-ready"},
+		{name: "of BOOTy", cfg: abslot.GRUBConfig("aa"), confirm: "node-ready"},
 		{name: "empty", confirm: "node-ready"},
-		{name: "starts the active slot", vendorCfg: starts(active), confirm: "node-ready"},
-		{name: "starts the other slot", vendorCfg: starts(other), confirm: "node-ready", refused: true},
-		{name: "starts the other slot, without AB_CONFIRM", vendorCfg: starts(other)},
-		{name: "names the active slot in a comment", vendorCfg: "# " + active + "\n" + starts(other), confirm: "node-ready", refused: true},
-		{name: "starts both", vendorCfg: starts(active) + starts(other), confirm: "node-ready", refused: true},
-		{name: "two commands in a line", vendorCfg: strings.Replace(starts(active), "hd0,gpt2 ", "; search.fs_uuid "+other+" root", 1), confirm: "node-ready", refused: true},
-		{name: "of BOOTy, changed", vendorCfg: strings.Replace(abslot.GRUBConfig("aa"), "set booty_once=\n", "set booty_once=a\n", 1), confirm: "node-ready", refused: true},
-		{name: "of BOOTy, cut off", vendorCfg: abslot.GRUBConfig("aa")[:300], confirm: "node-ready"},
-		{name: "of an earlier BOOTy", vendorCfg: abslot.HandoffConfig(abslot.MarkerPrefix + "ee"), confirm: "node-ready", refused: true},
-		{name: "of an earlier BOOTy, ends with a semicolon", vendorCfg: strings.TrimSpace(abslot.HandoffConfig(abslot.MarkerPrefix+"ee")) + ";", confirm: "node-ready", refused: true},
-		{name: "of an earlier BOOTy, changed", vendorCfg: strings.Replace(abslot.HandoffConfig(abslot.MarkerPrefix+"ee"), "($booty_root)/boot/grub/grub.cfg", "$prefix/grub.cfg", 1), confirm: "node-ready", refused: true},
-		{name: "of an earlier BOOTy, cut off in the last line", vendorCfg: strings.TrimSuffix(abslot.HandoffConfig(abslot.MarkerPrefix+"ee"), ".cfg\n"), confirm: "node-ready"},
-		{name: "of an earlier BOOTy, cut off", vendorCfg: abslot.HandoffConfig(abslot.MarkerPrefix + "ee")[:60], confirm: "node-ready"},
-		{name: "of an earlier BOOTy, without AB_CONFIRM", vendorCfg: abslot.HandoffConfig(abslot.MarkerPrefix + "ee")},
-		{name: "of another installation", vendorCfg: abslot.GRUBConfig("ab"), refused: true},
+		{name: "starts the active slot", cfg: starts(active), confirm: "node-ready"},
+		{name: "starts the other slot", cfg: starts(other), confirm: "node-ready", refused: true},
+		{name: "starts the other slot, without AB_CONFIRM", cfg: starts(other)},
+		{name: "names the active slot in a comment", cfg: "# " + active + "\n" + starts(other), confirm: "node-ready", refused: true},
+		{name: "starts both", cfg: starts(active) + starts(other), confirm: "node-ready", refused: true},
+		{name: "two commands in a line", cfg: strings.Replace(starts(active), "hd0,gpt2 ", "; search.fs_uuid "+other+" root", 1), confirm: "node-ready", refused: true},
+		{name: "of BOOTy, changed", cfg: strings.Replace(abslot.GRUBConfig("aa"), "set booty_once=\n", "set booty_once=a\n", 1), confirm: "node-ready", refused: true},
+		{name: "of BOOTy, cut off", cfg: abslot.GRUBConfig("aa")[:300], confirm: "node-ready"},
+		{name: "of an earlier BOOTy", cfg: abslot.HandoffConfig(abslot.MarkerPrefix + "ee"), confirm: "node-ready", refused: true},
+		{name: "of an earlier BOOTy, ends with a semicolon", cfg: strings.TrimSpace(abslot.HandoffConfig(abslot.MarkerPrefix+"ee")) + ";", confirm: "node-ready", refused: true},
+		{name: "of an earlier BOOTy, changed", cfg: strings.Replace(abslot.HandoffConfig(abslot.MarkerPrefix+"ee"), "($booty_root)/boot/grub/grub.cfg", "$prefix/grub.cfg", 1), confirm: "node-ready", refused: true},
+		{name: "of an earlier BOOTy, cut off in the last line", cfg: strings.TrimSuffix(abslot.HandoffConfig(abslot.MarkerPrefix+"ee"), ".cfg\n"), confirm: "node-ready"},
+		{name: "of an earlier BOOTy, cut off", cfg: abslot.HandoffConfig(abslot.MarkerPrefix + "ee")[:60], confirm: "node-ready"},
+		{name: "of an earlier BOOTy, second command, cut off", cfg: strings.TrimSuffix(abslot.HandoffConfig(abslot.MarkerPrefix+"ee; configfile (hd0,gpt2)/boot/grub/grub.cfg"), ".cfg\n"), confirm: "node-ready", refused: true},
+		{name: "of an earlier BOOTy, without AB_CONFIRM", cfg: abslot.HandoffConfig(abslot.MarkerPrefix + "ee")},
+		{name: "of another installation", cfg: abslot.GRUBConfig("ab"), refused: true},
 	} {
-		for _, signed := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, signed %v", tc.name, signed), func(t *testing.T) {
+		for _, where := range []struct {
+			path   string
+			signed bool
+		}{{"EFI/ubuntu/grub.cfg", true}, {"EFI/ubuntu/grub.cfg", false}, {"EFI/BOOT/grub.cfg", true}, {"EFI/BOOT/grub.cfg", false}} {
+			t.Run(fmt.Sprintf("%s, %s, signed %v", tc.name, where.path, where.signed), func(t *testing.T) {
 				h := newABHost(t, abslot.GRUBConfig("aa"))
 				_, grub, _ := writeVendorESP(t, h.esp)
-				if signed {
+				if where.signed {
 					writeFile(t, filepath.Join(h.esp, "EFI/BOOT", grub), "grub")
 				}
-				writeFile(t, filepath.Join(h.esp, "EFI/ubuntu/grub.cfg"), tc.vendorCfg)
+				writeFile(t, filepath.Join(h.esp, "EFI/ubuntu/grub.cfg"), abslot.GRUBConfig("aa"))
+				writeFile(t, filepath.Join(h.esp, where.path), tc.cfg)
 				if err := abslot.WriteSelection(h.esp, "aa", abslot.Selection{Slot: "b"}); err != nil {
 					t.Fatal(err)
 				}
@@ -285,7 +290,7 @@ func TestPointFirmwareVendorConfig(t *testing.T) {
 					}
 					return
 				}
-				requireESPFile(t, h.esp, "EFI/ubuntu/grub.cfg", abslot.GRUBConfig("aa"))
+				requireESPFile(t, h.esp, where.path, abslot.GRUBConfig("aa"))
 			})
 		}
 	}

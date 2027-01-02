@@ -101,9 +101,41 @@ func TestCheckLoader(t *testing.T) {
 			if err := tc.change(esp, root); err != nil {
 				t.Fatal(err)
 			}
-			id, selected, err := checkLoader(esp, root, "b")
-			if selected != tc.want || errors.Is(err, ErrLoader) != (tc.want == "") || (err == nil && id != "aa") {
-				t.Fatalf("id %q, selected %q, err %v", id, selected, err)
+			id, sel, err := checkLoader(esp, root, "b")
+			if err == nil && sel.Slot != tc.want || errors.Is(err, ErrLoader) != (tc.want == "") || (err == nil && id != "aa") {
+				t.Fatalf("id %q, selection %+v, err %v", id, sel, err)
+			}
+		})
+	}
+}
+
+// GRUB starts the selected slot when it cannot clear booty_try. The other slot
+// must then not start at a later boot of a host that reported "confirmed".
+func TestCheckSelected(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sel      abslot.Selection
+		selected bool
+		left     abslot.Selection
+	}{
+		{"selected", abslot.Selection{Slot: "b"}, true, abslot.Selection{Slot: "b"}},
+		{"trial of the other slot left", abslot.Selection{Slot: "b", Try: "a"}, true, abslot.Selection{Slot: "b"}},
+		{"on trial", abslot.Selection{Slot: "a"}, false, abslot.Selection{Slot: "a"}},
+		{"on trial, value left", abslot.Selection{Slot: "a", Try: "b"}, false, abslot.Selection{Slot: "a", Try: "b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			esp, root := t.TempDir(), t.TempDir()
+			write(t, filepath.Join(esp, "EFI/BOOT/grub.cfg"), abslot.GRUBConfig("aa"))
+			write(t, filepath.Join(root, abslot.Marker("aa", "b")), "")
+			if err := abslot.WriteSelection(esp, "aa", tc.sel); err != nil {
+				t.Fatal(err)
+			}
+			id, selected, err := checkSelected(esp, root, "b")
+			if err != nil || id != "aa" || selected != tc.selected {
+				t.Fatalf("id %q, selected %v, err %v", id, selected, err)
+			}
+			if left, err := abslot.ReadSelection(esp, "aa"); err != nil || left != tc.left {
+				t.Fatalf("selection %+v, want %+v, err %v", left, tc.left, err)
 			}
 		})
 	}
