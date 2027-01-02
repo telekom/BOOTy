@@ -295,6 +295,21 @@ reboots for it, as after mstconfig. It does not use `devlink dev reload
 action fw_activate`: that also resets the link of the provisioning network,
 and some devices answer that they need a reboot.
 
+##### Ramdisk kernel for ConnectX with Secure Boot
+
+The default ramdisk has Linux 6.12, whose `mlx5_core` lacks the parameters. For
+a host with Secure Boot on that needs SR-IOV on ConnectX, boot the ISO with
+Linux 6.18: release file `booty-linux-6.18-amd64.iso`, OCI tag
+`<version>-linux-6.18`, or build it with `--build-arg KERNEL_SERIES=6.18`.
+
+- It is the default ISO with another kernel: the same shim, GRUB, tools and
+  variables. The kernel and its modules have the Debian signature.
+- Debian builds no newer 6.18, so the kernel gets no security updates. Keep the
+  default ISO on all other hosts.
+- md arrays from Linux 6.18 work with older kernels. Arrays from Linux 6.19 and
+  later do not, which is why this ISO does not use the 7.x kernel of
+  trixie-backports.
+
 Caveats under lockdown:
 
 - For a setting without a devlink parameter `ok` means that the active value
@@ -309,6 +324,64 @@ or set the values out of band before BOOTy runs: the Redfish
 `NetworkAdapters/<id>/NetworkDeviceFunctions` settings or the OEM NIC
 attributes of the BMC (Dell, HPE, Lenovo; names differ per vendor and
 firmware). CAPRF applies them, and BOOTy checks the active values in band.
+
+For the link type and other blocked settings the way that works for every
+vendor is two boots: boot BOOTy once with Secure Boot off and let it store the
+NIC settings, then turn Secure Boot on and provision. BOOTy does not switch
+Secure Boot off itself.
+
+fwctl is the kernel interface that would cover the other NV settings: its
+`fwctl_mlx5` driver passes firmware commands on without PCI access from user
+space. BOOTy does not use it, because no Debian kernel checked (6.12, 6.18, 7.3)
+sets `CONFIG_FWCTL`.
+
+##### First test on a ConnectX host
+
+CI has no ConnectX NIC. It tests the devlink path with a fake, and with Secure
+Boot on in QEMU. Before you use the Linux 6.18 ISO on a host that matters, test
+it on a dual-port ConnectX host that may lose its NIC settings, with out-of-band
+access. Do steps 2 to 5 once per NIC model and firmware version. The BOOTy log
+must show `Kernel is locked down from EFI Secure Boot`, and the finding of a
+changed setting must say `stored through devlink`.
+
+1. With Secure Boot off, save `mstconfig -d <pci> -e query` for both ports.
+2. The other port keeps its values: turn Secure Boot on, boot the ISO and change
+   `maxVFs` on port 0 only, with a profile (`onDrift: apply`). After the reboot
+   port 0 must have the new `sriov_totalvfs` and port 1 its old one. This is the
+   most important check.
+3. Factory defaults: repeat step 2 after `mstconfig -d <pci> reset`. The driver
+   does not check whether a stored value is valid, so the "before" values in the
+   log may not be the ones in effect. Compare them with `sriov_totalvfs`.
+4. `NUM_VFS_MODE=raise` at factory defaults: reset again, reboot and note
+   `sriov_totalvfs` of both ports. Run with `raise` and a `NUM_VFS` that is not
+   above that limit, then with a higher one. The first run must store nothing,
+   the second must store the new limit on both ports, and neither may stop. If one
+   stops with `stored as off` although SR-IOV is on, the driver reports a value
+   that was never set. Nothing was written then. Use `NUM_VFS_MODE=set` or a
+   profile for that NIC, and report it with the `mstconfig` output of step 1.
+5. Reboot: check that the warm reboot activates the values. If a setting is
+   still `pending-reset`, repeat with a cold power cycle and note that.
+6. `NUM_VFS_MODE=raise`: once with SR-IOV on and once with it off. The on or off
+   state must stay.
+7. Half write (best effort): cut the power right after the log line `VF
+   settings of the adapter before the change`. The cut can also come before the
+   first write or after the last one. So first boot without BOOTy and compare
+   the stored values of both ports with the log line (`mstconfig -d <pci> -e
+   query`, Secure Boot off). The recovery counts as tested only when some
+   values are new and some are old or lost; otherwise repeat. Then turn Secure
+   Boot on again and provision. Port 0 must have its new values. Port 1 may
+   have lost its values: compare it with the log line, and set the old values
+   by hand if they are gone. With `NUM_VFS_MODE=raise` the run can instead stop
+   with `stored as off`, which is right.
+8. Way back: turn Secure Boot off and change `maxVFs` with a profile, now through
+   mstconfig. `PF_NUM_OF_VF_VALID` must be `False`, both ports must have the
+   right `sriov_totalvfs`, and nothing outside the VF settings may differ from
+   step 1.
+9. If you have a NIC whose firmware has no VF settings per port: the run must
+   fail with `nic-firmware-lockdown`, and the NIC must stay unchanged.
+
+After step 2, provision once to the end and check `sriov_totalvfs` in the
+installed OS.
 
 #### setup-mellanox and the profiles
 

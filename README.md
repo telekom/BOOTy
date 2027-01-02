@@ -180,6 +180,7 @@ The `initrd.Dockerfile` supports multiple build targets via `--target`:
 | `gobgp` | ~42 MB | GoBGP/EVPN + DHCP | Full (LVM, sfdisk, mdadm) | Production without FRR dependency |
 | `iso` | ~66 MB | FRR/EVPN + DHCP | Full | Bootable ISO for Redfish virtual media |
 | `gobgp-iso` | ~62 MB | GoBGP/EVPN + DHCP | Full | Bootable GoBGP ISO for Redfish virtual media |
+| `iso` with `KERNEL_SERIES=6.18` | see below | as `iso` | as `iso` | Hosts with Secure Boot that need SR-IOV on ConnectX NICs |
 | `slim` | ~30 MB | DHCP only | Provisioning basics, no LVM/FRR | Lightweight provisioning without BGP |
 | `micro` | ~10 MB | None (pure Go) | None | Minimal agent, custom network stack |
 | `kernel-image` | ~12 MB | n/a | n/a | The Debian `vmlinuz` that matches the shipped modules, for QEMU tests |
@@ -208,8 +209,18 @@ The build stages use Debian 13 (trixie) packages. The kernel and its modules
 come from the Debian-signed `linux-image-amd64` (or `linux-image-arm64`) of
 trixie, Linux 6.12 LTS with security updates. The kernel carries the Debian
 Secure Boot signature (loaded through a shim that trusts the Debian CA) and its
-modules are signed, so they load under lockdown. `--build-arg KERNEL_SUITE=trixie-backports`
-selects the newest Debian-signed kernel (Linux 7.x). Do not use it with
+modules are signed, so they load under lockdown.
+
+`--build-arg KERNEL_SERIES=6.18` selects the Debian-signed Linux 6.18.15 of
+trixie-backports. Its `mlx5_core` has the devlink parameters that set SR-IOV on
+ConnectX NICs while Secure Boot is on
+([docs/sriov.md](docs/sriov.md#ramdisk-kernel-for-connectx-with-secure-boot)).
+Releases publish this ISO as `booty-linux-6.18-amd64.iso` and as the OCI tag
+`<version>-linux-6.18`. Debian builds no newer 6.18, so this kernel gets no
+security updates. Use it only for hosts that need it. md arrays from this
+kernel work with the kernels of the usual target OS images.
+
+`--build-arg KERNEL_SUITE=trixie-backports` selects the newest Debian-signed kernel (Linux 7.x). Do not use it with
 `DISK_MIRRORING_MODE` or explicit RAID: md arrays created on Linux 6.19 or
 later cannot be assembled by kernels up to 6.18, which includes the kernels of
 the usual target OS images. This is upstream behaviour by design (Linux commit
