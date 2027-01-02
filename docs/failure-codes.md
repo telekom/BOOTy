@@ -69,7 +69,7 @@ and, with `OOB_EFI_VAR`, in the `BootyLastResult` UEFI variable.
 | `BOOTY-DSK-020` | hardware | `resize-filesystem` | Resizing the root file system failed. |
 | `BOOTY-DSK-021` | config | `configure-mdadm` | Writing the mdadm configuration failed. |
 | `BOOTY-DSK-022` | config | `select-deprovision-disk` | Deprovision disk selection failed. |
-| `BOOTY-DSK-023` | hardware | `decommission-wipe` | Decommission disk wipe failed. |
+| `BOOTY-DSK-023` | hardware | `decommission-wipe` | Decommission disk wipe or secure erase failed. |
 | `BOOTY-DSK-024` | transient | `fetch-partition-layout` | Fetching the partition layout from PARTITION_LAYOUT_URL failed. |
 | `BOOTY-DSK-025` | permanent | `load-image-partition-layout` | Reading or applying the partition layout from the image failed. |
 | `BOOTY-DSK-026` | config | `prepare-disk-encryption` | The image cannot unlock the encrypted disk (no separate /boot, missing tools) or writing the unlock configuration failed. |

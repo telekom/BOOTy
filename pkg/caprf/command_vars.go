@@ -29,7 +29,8 @@ import (
 // target partition, the settings of the per-host UKI kernel command line,
 // DEPROVISION_CRYPTO_ERASE and the rescue login (RESCUE_SSH_PUBKEY,
 // RESCUE_PASSWORD_HASH, RESCUE_SSH_HARDENED and the RESCUE_SSH_OPK_* opkssh
-// settings). Unknown keys are rejected too. A payload
+// settings). It can turn DEPROVISION_SECURE_ERASE on, but not off. Unknown
+// keys are rejected too. A payload
 // with only blank and comment lines returns no keys.
 //
 // The base is the vars file that BOOTy read at start; MergeCommandVars does
@@ -101,11 +102,34 @@ func MergeCommandVars(base, payload []byte) (cfg *config.MachineConfig, keys []s
 	}
 	fixed = append(fixed, cosignLockViolations(ref, cfg)...)
 	fixed = append(fixed, ukiCmdlineLockViolations(ref, cfg)...)
+	if kept := *cfg; keepDeprovisionSecureErase(ref, &kept) {
+		fixed = append(fixed, "DEPROVISION_SECURE_ERASE (or its SECURE_ERASE_FALLBACK)")
+	}
 	if len(fixed) > 0 {
 		return nil, nil, fmt.Errorf("payload changes %s settings, which can not change in a running ramdisk",
 			strings.Join(fixed, ", "))
 	}
 	return cfg, keys, nil
+}
+
+// keepDeprovisionSecureErase restores the secure erase of the base config ref
+// with its fallback in cfg, the config of a standby command, and reports
+// whether the command had weakened it: turned the erase off, or allowed the
+// wipe as a fallback. A command may turn the erase on or forbid the fallback.
+func keepDeprovisionSecureErase(ref, cfg *config.MachineConfig) bool {
+	if !ref.Deprovision.SecureErase {
+		return false
+	}
+	fallback := &cfg.Provision.Disk.SecureEraseFallback
+	allowsWipe := *fallback == config.SecureEraseFallbackWipe && ref.Provision.Disk.SecureEraseFallback != config.SecureEraseFallbackWipe
+	if cfg.Deprovision.SecureErase && !allowsWipe {
+		return false
+	}
+	cfg.Deprovision.SecureErase = true
+	if allowsWipe {
+		*fallback = ref.Provision.Disk.SecureEraseFallback
+	}
+	return true
 }
 
 // lockedRescueAccess is what decides who can log in to the rescue shell,

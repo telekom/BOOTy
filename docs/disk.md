@@ -19,7 +19,7 @@ settings exist only as `pkg/config` fields, and the vars file has no key for
 them. So BOOTy does not use them at runtime today:
 
 - `provision.disk.raid` (software RAID)
-- `deprovision.device` and `deprovision.secureErase`
+- `deprovision.device`
 
 `BOOTY_ALLOW_REMOVABLE` is not a vars file key. BOOTy reads it from the process
 environment (see [Process environment](configuration.md#process-environment)).
@@ -31,8 +31,8 @@ See [docs/configuration.md](configuration.md) for each variable:
 
 - Target disk: `DISK_DEVICE`, `DISK_SERIAL`, `DISK_SERIAL_NUMBER`,
   `DISK_SELECTION`, `MIN_DISK_SIZE_GB`, `BOOTY_ALLOW_REMOVABLE`
-- Wipe: `MODE`, `SECURE_ERASE`, `WIPE_DEPTH`, `WIPE_ALL_DISKS`,
-  `DISCARD_NVME`, `RAID_SUPERBLOCK_CLEAR`, `DRY_RUN`, `CAPRF_LEGACY_COMPAT`
+- Wipe: `MODE`, `SECURE_ERASE`, `DEPROVISION_SECURE_ERASE`, `WIPE_DEPTH`,
+  `WIPE_ALL_DISKS`, `DISCARD_NVME`, `RAID_SUPERBLOCK_CLEAR`, `DRY_RUN`, `CAPRF_LEGACY_COMPAT`
   (presets `DISK_SELECTION=lsblk`, `WIPE_DEPTH=quick`, `WIPE_ALL_DISKS=true`,
   `DISCARD_NVME=true` and `RAID_SUPERBLOCK_CLEAR=all`)
 - Layout: `PARTITION_LAYOUT`, `PARTITION_LAYOUT_URL`,
@@ -192,7 +192,7 @@ all data. `quick` leaves the data in place. `thorough` ends with `blkdiscard`
 of the whole disk: on most SSDs and NVMe disks the discarded blocks then read
 as zeros or are no longer readable, so this works like an erase of the
 complete disk, but the drive does not guarantee it. For a guaranteed erase
-use `SECURE_ERASE`.
+use `SECURE_ERASE`, or `DEPROVISION_SECURE_ERASE` at deprovisioning.
 
 - `thorough` (default): BOOTy lists the partitions and the devices on top of
   the disk with `lsblk`. It stops the LVM logical volumes
@@ -279,10 +279,10 @@ hold their data.
 | --- | --- |
 | `provision` | Wipe of the target disk. With `SECURE_ERASE=true`, a hardware erase of the target disk. |
 | `provision` with `WIPE_ALL_DISKS=true` | All disks: with `DISCARD_NVME=true`, `blkdiscard` on each NVMe disk, then a wipe of each disk. BOOTy logs failed disk wipes and continues, but the run fails when the selected target disk is in use, when every disk is in use or when the in-use check cannot be made; a disk in use is skipped. `SECURE_ERASE` has no effect. `DISK_DEVICE` does not limit the wipe. |
-| `deprovision` (alias `hard`) | `DISK_DEVICE` set: wipe only that disk. `DISK_DEVICE` empty: wipe of all disks. BOOTy tries every disk. A disk that was not wiped, also because it is in use, fails the run, and the error names it. So does a host without any disk. With a mirror, `DISK_DEVICE` also wipes the second disk, and BOOTy tries both. |
-| `deprovision` with `WIPE_ALL_DISKS=true` | `DISK_DEVICE` empty: the legacy wipe of all disks (`blkdiscard` on NVMe with `DISCARD_NVME=true`, then a wipe of each disk). Errors are the same as in the row above. `DISK_DEVICE` set: wipe only that disk. |
+| `deprovision` (alias `hard`) | `DISK_DEVICE` set: wipe only that disk. `DISK_DEVICE` empty: wipe of all disks. BOOTy tries every disk. A disk that was not wiped, also because it is in use, fails the run, and the error names it. So does a host without any disk. With a mirror, `DISK_DEVICE` also wipes the second disk, and BOOTy tries both. `DEPROVISION_SECURE_ERASE=true` erases these disks in hardware instead. |
+| `deprovision` with `WIPE_ALL_DISKS=true` | `DISK_DEVICE` empty: the legacy wipe of all disks (`blkdiscard` on NVMe with `DISCARD_NVME=true`, then a wipe of each disk). Errors and `DEPROVISION_SECURE_ERASE` are the same as in the row above. `DISK_DEVICE` set: wipe only that disk. |
 | `soft-deprovision` (alias `soft`) | No wipe. BOOTy renames `grub.cfg` to `grub.cfg.bak` in `/boot/grub` (Debian) and `/boot/grub2` (RHEL) on the root partition. A `grub.cfg.bak` that already exists counts as done, so a rerun succeeds. If neither directory has a `grub.cfg` or a `grub.cfg.bak`, or the root cannot be unmounted after the rename, the run fails and BOOTy reports the error to `ERROR_URL`. |
-| `decommission` | Removal of all EFI boot entries, then a wipe of all disks. BOOTy tries every disk. A disk that was not wiped, also because it is in use, fails the run, and the error names it. So does a host without any disk. With `DISCARD_NVME=true`, `blkdiscard` runs on each NVMe disk first. `DISK_DEVICE` and `SECURE_ERASE` have no effect. |
+| `decommission` | Removal of all EFI boot entries, then a wipe of all disks. BOOTy tries every disk. A disk that was not wiped, also because it is in use, fails the run, and the error names it. So does a host without any disk. With `DISCARD_NVME=true`, `blkdiscard` runs on each NVMe disk first. `DISK_DEVICE` and `SECURE_ERASE` have no effect; `DEPROVISION_SECURE_ERASE=true` erases the disks in hardware instead. |
 | `dry-run` (or `DRY_RUN=true`) | No wipe. The dry-run checks do not write to disk. The disk check uses `DISK_DEVICE` or automatic detection and ignores `DISK_SERIAL`. |
 
 Exceptions in the `wipe-disks` step:
@@ -303,8 +303,26 @@ partitions.
 
 `SECURE_ERASE=true` sets `provision.disk.secureErase`. BOOTy uses it only in
 `provision` mode, for the target disk and for RAID member disks. Deprovision
-modes read `deprovision.secureErase`, which the vars file cannot set (see
-[Configuration Sources](#configuration-sources)).
+modes ignore it and read `DEPROVISION_SECURE_ERASE`.
+
+`DEPROVISION_SECURE_ERASE=true` sets `deprovision.secureErase`. Hard
+deprovisioning and `decommission` then erase the disks of the table in
+[Wipe Behaviour](#wipe-behaviour) instead of wiping them, also with
+`WIPE_ALL_DISKS=true` and the `CAPRF_LEGACY_COMPAT` presets (`DISCARD_NVME`
+then has no effect). With `DISK_DEVICE` set, hard deprovisioning erases only
+that disk. The run ends with an error that names the disk when a disk can not
+be erased:
+
+- It fails on the errors of the table below, on a disk in use and when BOOTy
+  finds no disk. This also holds for `decommission`. When BOOTy erases all disks,
+  it tries every disk before it fails.
+- USB sticks, volumes of a RAID controller and virtual disks often have no
+  erase method, so a host with such a disk fails. A removable drive without a
+  medium, such as an empty BMC virtual floppy, is left out.
+- `AB_PRESERVE_EXISTING=true` keeps the disks, so hard deprovisioning fails
+  with both options on, before it changes a disk.
+
+`soft-deprovision` does not change the disk data and ignores the option.
 
 BOOTy selects the erase method by the media type. A SCSI disk (`sd*`) with
 the vendor `ATA` in `/sys/block/<disk>/device/vendor` is an ATA disk, also
@@ -313,14 +331,42 @@ behind a SAS HBA; other SCSI disks are SAS disks.
 | Drive | Erase method | Error when |
 | --- | --- | --- |
 | NVMe | `nvme format <dev> --ses=1 --force` (User Data Erase) | the format fails, or `nvme` is missing |
-| ATA (SATA) | ATA Security Erase with `hdparm` and a temporary password | the drive has no ATA security feature set, is security-frozen, or a `hdparm` command fails; `hdparm` is missing |
+| ATA (SATA) | ATA Security Erase with `hdparm` and the password `BOOTy-erase` | the drive has no ATA security feature set, is security-frozen, is locked with another password, or a `hdparm` command fails; `hdparm` is missing |
 | SAS | SCSI `SANITIZE` with `sg_sanitize --quick`, the first action the drive accepts of crypto erase, block erase and overwrite with zeros; when it rejects all three, `FORMAT UNIT` with `sg_format --format --quick` | the drive rejects every method, or a method fails; `sg_sanitize` and `sg_format` are missing |
 | Other (virtio, unknown vendor) | none | always |
 | LUKS2 header (any media, deprovisioning) | not `SECURE_ERASE`: `cryptsetup luksErase`, then zeros over the header area with `dd` (see [Wipe Behaviour](#wipe-behaviour)) | the erase or its check fails (`BOOTY-DSK-029`); `cryptsetup` is missing. A device that cannot be read is skipped and named in the status, and the wipe after it runs as before. `DEPROVISION_CRYPTO_ERASE=false` skips the step |
 
 A failed or unsupported secure erase fails the run by default. BOOTy does not
-fall back to a signature wipe on its own. After a failed ATA erase BOOTy tries
-to clear the temporary password.
+fall back to a signature wipe on its own.
+
+#### ATA Password
+
+An ATA Security Erase needs a password on the drive. BOOTy sets the fixed user
+password `BOOTy-erase`, and the drive removes it when the erase succeeds. After a
+failed erase or a canceled run BOOTy removes it itself. The password protects
+nothing. It is fixed so that nobody is locked out:
+
+- When the host loses power during the erase, the drive is `locked` after the
+  next start and all reads fail. Run the same erase again: BOOTy repeats it with
+  this password, and the drive is unlocked when the erase succeeds.
+- To unlock the drive by hand:
+  `hdparm --user-master u --security-unlock BOOTy-erase /dev/sdX`, then
+  `hdparm --user-master u --security-disable BOOTy-erase /dev/sdX`.
+- A drive that is locked with another password fails the run.
+
+#### Erase Times
+
+An erase of an SSD or NVMe disk takes seconds to minutes. An overwrite of a large
+hard disk (ATA Security Erase, `SANITIZE` overwrite or `FORMAT UNIT`) can take
+many hours, and BOOTy erases one disk after the other. `hdparm -I` shows the time
+that an ATA drive expects. Before you turn the erase on:
+
+- Set the timeout of the caller to more than the sum of these times. A caller that
+  ends the run early and cuts the power leaves an ATA drive locked, see above.
+- Make sure that the token lives as long as the erase, or that BOOTy can renew it
+  with `TOKEN_URL`. With an expired token the final status gets a `401`, and
+  the caller sees a timeout although the erase succeeded. See
+  [Token renewal and expiry](caprf-integration.md#token-renewal-and-expiry).
 
 The default and the GoBGP release initramfs ship every erase tool: `nvme`
 (nvme-cli), `hdparm`, `sg_sanitize` and `sg_format` (sg3-utils) and
@@ -343,8 +389,8 @@ the run.
 
 `CAPRF_LEGACY_COMPAT` does not depend on the fallback: its preset
 `WIPE_ALL_DISKS=true` wipes every disk and ignores `SECURE_ERASE`, like the
-legacy `wipe_all_disks`. The plain wipe (`SECURE_ERASE=false`, the default)
-does not change.
+legacy `wipe_all_disks`. `DEPROVISION_SECURE_ERASE` is not ignored there. The
+plain wipe (`SECURE_ERASE=false`, the default) does not change.
 
 ### Failed Image Writes
 

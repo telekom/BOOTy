@@ -1478,13 +1478,14 @@ func (o *Orchestrator) wipeWithoutTargetSelection(ctx context.Context) (bool, er
 
 // usesWipeAllDisks reports whether wipe-disks follows wipe_all_disks of the
 // CAPRF legacy scripts (WIPE_ALL_DISKS): provision and hard deprovision wipe
-// every disk, not only the target disk.
+// every disk, not only the target disk. A deprovision with
+// DEPROVISION_SECURE_ERASE erases the disks instead.
 func (o *Orchestrator) usesWipeAllDisks() bool {
 	if !config.BoolOr(o.cfg.Provision.Disk.WipeAllDisks, false) || o.cfg.Mode == "dry-run" || len(o.cfg.Provision.Disk.RAID) > 0 {
 		return false
 	}
 	if config.IsDeprovisionMode(o.cfg.Mode) {
-		return allowsWholeDiskDeprovisionWipe(o.cfg.Mode) && strings.TrimSpace(o.targetDisk) == ""
+		return allowsWholeDiskDeprovisionWipe(o.cfg.Mode) && strings.TrimSpace(o.targetDisk) == "" && !o.cfg.Deprovision.SecureErase
 	}
 	return true
 }

@@ -92,9 +92,9 @@ changed.
 | `MODE` | What BOOTy does |
 |--------|-----------------|
 | `provision` | Runs the provisioning pipeline: writes the image to the target disk and configures the installed OS. |
-| `deprovision`, `hard` | Crypto-erases the LUKS2 headers on the disks it wipes (`DEPROVISION_CRYPTO_ERASE`), wipes the disks and removes the EFI boot entries. Without a disk override it wipes every disk, and a disk that was not wiped or a host without any disk fails the run. |
+| `deprovision`, `hard` | Crypto-erases the LUKS2 headers on the disks it wipes (`DEPROVISION_CRYPTO_ERASE`), wipes the disks and removes the EFI boot entries. Without a disk override it wipes every disk, and a disk that was not wiped or a host without any disk fails the run. `DEPROVISION_SECURE_ERASE=true` erases the disks in hardware instead. |
 | `soft-deprovision`, `soft` | Renames `grub.cfg` to `grub.cfg.bak` in `/boot/grub` and `/boot/grub2` on the installed root. The disk is not wiped. An existing `grub.cfg.bak` counts as done, so a rerun succeeds. If no `grub.cfg` or `grub.cfg.bak` exists, or the root cannot be unmounted after the rename, BOOTy reports an error, not success. |
-| `decommission` | Crypto-erases the LUKS2 headers (this step fails the run on an error), removes every EFI boot entry in `BootOrder` (failures are logged) and wipes every disk. BOOTy tries every disk; a disk that was not wiped, also because it is in use, fails the run with an error that names it. So does a host where BOOTy finds no disk. CAPRF uses this mode for the `force-clean` annotation. |
+| `decommission` | Crypto-erases the LUKS2 headers (this step fails the run on an error), removes every EFI boot entry in `BootOrder` (failures are logged) and wipes every disk. BOOTy tries every disk; a disk that was not wiped, also because it is in use, fails the run with an error that names it. So does a host where BOOTy finds no disk. `DEPROVISION_SECURE_ERASE=true` erases the disks in hardware instead. CAPRF uses this mode for the `force-clean` annotation. |
 | `standby` | Sends a heartbeat to `HEARTBEAT_URL` every 30 seconds and long polls `COMMANDS_URL` (`?wait=20`), at most every 10 seconds. It runs the `provision`, `deprovision`, `reboot` and `health-check` commands. Both URLs are required. See [Agent mode contract](#agent-mode-contract). |
 | `dry-run` | Runs read-only checks (configuration, image, disk, EFI, health) and reports the result. It does not set up the network and does not write to disks. `DRY_RUN=true` selects this mode. |
 | `check` | Runs the hardware health checks and reports the result. |
@@ -255,6 +255,10 @@ EXTRA_KERNEL_PARAMS=intel_iommu=on
   checks the server, so the bearer token can go to whoever the archive
   names: do not combine these with `PROVISIONER_FILES_TARGET=ramdisk`
   command archives.
+- With `DEPROVISION_SECURE_ERASE=true` in `/deploy/vars`, a payload can not
+  turn it off or set `SECURE_ERASE_FALLBACK=wipe`, unless the vars file already
+  allows the wipe. A deploy archive can not do this either; its values are
+  ignored. Both can turn the erase on and set `SECURE_ERASE_FALLBACK=fail`.
 - A payload can not redirect a request that carries the bearer token:
   `INVENTORY_URL`, `FIRMWARE_URL`, `HEALTH_CHECK_URL`, `TELEMETRY_URL`,
   `METRICS_URL`, `EVENT_URL`, `CRASH_ARTIFACTS_PREPARE_URL` and
@@ -356,7 +360,8 @@ files are files, not vars.
 
 ### Token renewal and expiry
 
-A long agent mode run outlives a token. BOOTy renews or stops in time:
+A long agent mode run outlives a token, and so does a secure erase of large
+disks (see [Erase times](disk.md#erase-times)). BOOTy renews or stops in time:
 
 - With `TOKEN_URL`, BOOTy renews the JWT `TOKEN_RENEW_MARGIN_SECONDS` before
   it expires (default 20% of the `expires_in` lifetime). A failed attempt is
