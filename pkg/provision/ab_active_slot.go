@@ -262,13 +262,13 @@ func (l *abLoader) readReplacedConfigs(esp string) error {
 // the host booted the medium of a finished upgrade again. Without AB_CONFIRM
 // nothing changes the loader, so activeSlot counts.
 func (o *Orchestrator) requireSelectedSlot(ctx context.Context, loader *abLoader) error {
-	if loader.id == "" {
-		return nil // an earlier BOOTy, which had no AB_CONFIRM
-	}
 	active := o.cfg.Provision.AB.WithDefaults().ActiveSlot
-	started, err := o.startedSlot(ctx, loader)
-	if err != nil {
-		return err
+	started := ""
+	if loader.id != "" { // an earlier BOOTy had no selection
+		var err error
+		if started, err = o.startedSlot(ctx, loader); err != nil {
+			return err
+		}
 	}
 	if len(loader.foreign) > 0 {
 		// A distribution writes the file system UUID of the slot that runs.
@@ -288,16 +288,27 @@ func (o *Orchestrator) requireSelectedSlot(ctx context.Context, loader *abLoader
 	if started == "" || started == active {
 		return nil
 	}
+	confirms, err := o.hasABConfirm(ctx, loader.id)
+	if err != nil || !confirms {
+		return err
+	}
+	return &PermanentError{Err: fmt.Errorf("%w: started %q, activeSlot %q", errABSlotNotActive, started, active)}
+}
+
+// hasABConfirm reports whether a slot was installed with AB_CONFIRM.
+func (o *Orchestrator) hasABConfirm(ctx context.Context, id string) (bool, error) {
 	for _, slot := range []string{abslot.A, abslot.B} {
-		_, confirms, err := o.readABSlot(ctx, loader.id, slot)
-		if err != nil {
-			return err
+		_, confirms, err := o.readABSlot(ctx, id, slot)
+		if err != nil && id == "" {
+			// A failed upgrade of an earlier BOOTy can leave such a slot.
+			o.log.Warn("cannot read an A/B slot, assuming that it is without AB_CONFIRM", "slot", slot, "error", err)
+			continue
 		}
-		if confirms {
-			return &PermanentError{Err: fmt.Errorf("%w: started %q, activeSlot %q", errABSlotNotActive, started, active)}
+		if err != nil || confirms {
+			return confirms, err
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // startedSlot returns the slot that abslot.GRUBConfig starts: the selected one,
@@ -336,7 +347,7 @@ func (o *Orchestrator) readABSlot(ctx context.Context, id, slot string) (complet
 		if complete, err = abslot.HasMarker(root, abslot.Marker(id, slot)); err != nil {
 			return err //nolint:wrapcheck // names the file
 		}
-		state, err := readABSlotStateFile(filepath.Join(root, abslot.StateFile))
+		state, err := readABSlotStateFile(root)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

@@ -214,6 +214,7 @@ Before BOOTy changes the inactive slot, it checks the disk:
    A `grub.cfg` of the distribution in `EFI/BOOT`, or next to a shim and GRUB in
    `EFI/<vendor>`, must be the one of `grub-install` and name the file system of
    `activeSlot`. BOOTy then replaces it, also with Secure Boot off.
+   A complete `grub.cfg` of an earlier BOOTy is refused when a slot has `AB_CONFIRM`.
 
 If `root=` does not identify an A/B slot, for example after a virtual-media
 boot, BOOTy skips check 3 and relies on check 4. A stale `AB_ACTIVE_SLOT`

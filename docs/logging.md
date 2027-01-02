@@ -573,7 +573,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `step made no progress within its budget, stopping the watchdog keepalive; the hardware resets the host`: `budget`, `code`, `idle`, `reset_within`, `step`
 
-### WARN (416 messages)
+### WARN (417 messages)
 
 #### WARN `.`
 
@@ -954,6 +954,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `cannot create the mountpoint of a tmpfs entry`: `error`, `mountpoint`
 - `cannot list target disk partitions`: `disk`, `error`
 - `cannot publish serial console artifact for CAPRF`: `error`, `path`
+- `cannot read an A/B slot, assuming that it is without AB_CONFIRM`: `error`, `slot`
 - `cannot resolve the /boot fstab source on the target disk, keeping /boot on the root filesystem`: `source`
 - `create EFI boot entry failed, continuing because EFI_BOOT_ENTRY_REQUIRED=false`: `error`
 - `create mirror EFI boot entry failed, continuing because EFI_BOOT_ENTRY_REQUIRED=false`: `error`

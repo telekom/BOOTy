@@ -22,6 +22,7 @@ import (
 
 	ociname "github.com/google/go-containerregistry/pkg/name"
 
+	"github.com/telekom/BOOTy/pkg/abslot"
 	"github.com/telekom/BOOTy/pkg/cloudinit"
 	"github.com/telekom/BOOTy/pkg/config"
 	"github.com/telekom/BOOTy/pkg/disk"
@@ -2229,7 +2230,7 @@ func (o *Orchestrator) validateABActiveSlotState(ctx context.Context) error {
 		}
 	}()
 
-	state, err := readABSlotStateFile(filepath.Join(mountpoint, "etc", "booty", "ab-slot.env"))
+	state, err := readABSlotStateFile(mountpoint)
 	if err != nil {
 		return fmt.Errorf("reading active A/B slot state from %s: %w", activePartition, err)
 	}
@@ -2348,8 +2349,16 @@ func abSlotPartitionDevice(diskDevice, slot string) (string, error) {
 	}
 }
 
-func readABSlotStateFile(path string) (map[string]string, error) {
-	f, err := os.Open(path) //nolint:gosec // path is inside a read-only mounted root partition
+// readABSlotStateFile reads abslot.StateFile of a mounted slot. A link out of
+// the slot is an error and not a missing file.
+func readABSlotStateFile(root string) (map[string]string, error) {
+	slot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("open the root slot: %w", err)
+	}
+	defer func() { _ = slot.Close() }()
+	path := strings.TrimPrefix(abslot.StateFile, "/")
+	f, err := slot.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}

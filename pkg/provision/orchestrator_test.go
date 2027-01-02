@@ -3527,16 +3527,31 @@ func TestWriteABSlotState(t *testing.T) {
 }
 
 func TestReadABSlotStateFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "ab-slot.env")
+	root := t.TempDir()
+	path := filepath.Join(root, "etc/booty/ab-slot.env")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readABSlotStateFile(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no file: err = %v", err)
+	}
 	if err := os.WriteFile(path, []byte("BOOTY_AB_BOOTED_SLOT='b'\nBOOTY_AB_TARGET_SLOT=a\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	state, err := readABSlotStateFile(path)
+	state, err := readABSlotStateFile(root)
 	if err != nil {
 		t.Fatalf("readABSlotStateFile: %v", err)
 	}
 	if state["BOOTY_AB_BOOTED_SLOT"] != "b" {
 		t.Fatalf("BOOTY_AB_BOOTED_SLOT = %q, want b", state["BOOTY_AB_BOOTED_SLOT"])
+	}
+
+	// On the host this is its own file, in BOOTy it is missing.
+	if err := errors.Join(os.Remove(path), os.Symlink("/missing/ab-slot.env", path)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readABSlotStateFile(root); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("absolute link: err = %v", err)
 	}
 }
 

@@ -817,10 +817,28 @@ func (c *Configurator) installBundledEFIFallbackLoader(rootDev, slot string) err
 	if err := copyRegularFile(assetPath, filepath.Join(efiBootDir, loaderName), 0o644); err != nil {
 		return fmt.Errorf("copy bundled EFI fallback loader: %w", err)
 	}
+	if slot != "" {
+		if err := removeUnusedGRUB(efiBootDir); err != nil {
+			return err
+		}
+	}
 	if err := writeFileAtomic(filepath.Join(efiBootDir, "grub.cfg"), []byte(grubCfg), 0o644); err != nil {
 		return fmt.Errorf("writing EFI fallback grub config: %w", err)
 	}
 	slog.Info("installed bundled EFI fallback loader", "loader", filepath.Join(efiBootDir, loaderName), "root", rootDev)
+	return nil
+}
+
+// removeUnusedGRUB removes the GRUB of the image from EFI/BOOT: nothing starts it
+// with the loader of BOOTy, and booty-ab-confirm would take it for a signed one.
+func removeUnusedGRUB(efiBootDir string) error {
+	_, grub, err := efiLoaderNames(runtime.GOARCH)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(efiBootDir, grub)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove the unused GRUB of the image: %w", err)
+	}
 	return nil
 }
 

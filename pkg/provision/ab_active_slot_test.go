@@ -363,6 +363,65 @@ func TestPointFirmwareVendorConfigOfEarlierBOOTy(t *testing.T) {
 	}
 }
 
+// The grub.cfg of an earlier BOOTy on a host with AB_CONFIRM: it names no slot,
+// so BOOTy does not know which one runs.
+func TestPointFirmwareEarlierConfigRefusesConfirm(t *testing.T) {
+	old := abslot.HandoffConfig(abslot.MarkerPrefix + "ee")
+	for _, tc := range []struct {
+		name, grubCfg, a, unreadable string
+		refused                      bool
+	}{
+		{name: "with AB_CONFIRM", grubCfg: old, a: "BOOTY_AB_CONFIRM=node-ready\n", refused: true},
+		{name: "starts nothing", grubCfg: old[:60], a: "BOOTY_AB_CONFIRM=node-ready\n"},
+		{name: "without AB_CONFIRM", grubCfg: old, a: "BOOTY_AB_CONFIRM=\n"},
+		{name: "a failed upgrade of an earlier BOOTy", grubCfg: old, unreadable: "/dev/sda2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newABHost(t, tc.grubCfg)
+			writeFile(t, filepath.Join(h.a, abslot.StateFile), tc.a)
+			h.unreadable = tc.unreadable
+			_, written, err := h.pointFirmware(t)
+			if errors.Is(err, errABSlotNotActive) != tc.refused || (err != nil) != tc.refused {
+				t.Fatalf("err = %v, want refusal %v", err, tc.refused)
+			}
+			if tc.refused && (written["/dev/sda1"] || written["/dev/sda3"]) {
+				t.Fatalf("mounted writable: %v", written)
+			}
+		})
+	}
+}
+
+// The GRUB that an image left in EFI/BOOT is unused with the loader of BOOTy, and
+// booty-ab-confirm would not confirm a slot with it.
+func TestBundledLoaderRemovesUnusedGRUB(t *testing.T) {
+	_, grub, err := efiLoaderNames(runtime.GOARCH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loader, err := efiRemovableLoaderName(runtime.GOARCH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldAssets := efiFallbackAssetDirectory
+	t.Cleanup(func() { efiFallbackAssetDirectory = oldAssets })
+	efiFallbackAssetDirectory = t.TempDir()
+	writeFile(t, filepath.Join(efiFallbackAssetDirectory, loader), "x")
+	for _, slot := range []string{"a", ""} {
+		c := newTestConfigurator(t, newMockCommander())
+		boot := filepath.Join(c.rootDir, targetESP, "EFI/BOOT")
+		mustMkdir(t, boot, 0o755)
+		mustMkdir(t, filepath.Join(c.rootDir, "boot/grub"), 0o755)
+		writeFile(t, filepath.Join(c.rootDir, "boot/grub/grub.cfg"), "x")
+		writeFile(t, filepath.Join(boot, grub), "x")
+		if err := c.installBundledEFIFallbackLoader("/dev/sda2", slot); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(boot, grub)); os.IsNotExist(err) != (slot != "") {
+			t.Errorf("slot %q: GRUB of the image: err = %v", slot, err)
+		}
+	}
+}
+
 func TestPointFirmwareUnreadableESP(t *testing.T) {
 	h := newABHost(t, "")
 	if err := os.RemoveAll(filepath.Join(h.esp, "EFI")); err != nil {
