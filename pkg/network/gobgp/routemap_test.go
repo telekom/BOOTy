@@ -4,12 +4,12 @@ package gobgp
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net"
 	"net/netip"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -33,7 +33,7 @@ var templateLists = []network.CommunityList{{Name: "cm-received-fabric", Entries
 // The bm4x template: entries in sequence order, the implicit deny last.
 func TestBuildPolicyTemplate(t *testing.T) {
 	peers := []policyPeer{{
-		name: "fe80::1%eth1", addr: netip.MustParseAddr("fe80::1%eth1"), localAS: 65501, routerAS: 4210000017, allowASIn: 3,
+		name: "fe80::1%eth1", addr: netip.MustParseAddr("fe80::1%eth1"),
 		routeMaps: []network.SessionRouteMaps{{Family: "ipv4-unicast", In: "TAG-FABRIC-IN", Out: "DENY-TAG-FABRIC-OUT"}},
 	}}
 	p, err := buildPolicy(peers, templateMaps, templateLists)
@@ -48,12 +48,12 @@ func TestBuildPolicyTemplate(t *testing.T) {
 	for _, s := range p.ex {
 		ex = append(ex, s.Name+":"+s.GetActions().GetRouteAction().String())
 	}
-	wantIm := "router-as-4210000017-3:ROUTE_ACTION_REJECT rm-in-TAG-FABRIC-IN-ipv4-unicast-10:ROUTE_ACTION_ACCEPT rm-in-TAG-FABRIC-IN-ipv4-unicast-deny:ROUTE_ACTION_REJECT"
+	wantIm := "rm-in-TAG-FABRIC-IN-ipv4-unicast-10:ROUTE_ACTION_ACCEPT rm-in-TAG-FABRIC-IN-ipv4-unicast-deny:ROUTE_ACTION_REJECT"
 	wantEx := "rm-out-DENY-TAG-FABRIC-OUT-ipv4-unicast-10-0:ROUTE_ACTION_REJECT rm-out-DENY-TAG-FABRIC-OUT-ipv4-unicast-20:ROUTE_ACTION_ACCEPT rm-out-DENY-TAG-FABRIC-OUT-ipv4-unicast-deny:ROUTE_ACTION_REJECT"
 	if strings.Join(im, " ") != wantIm || strings.Join(ex, " ") != wantEx {
 		t.Fatalf("import %v\nexport %v", im, ex)
 	}
-	tag := p.im[1].GetActions()
+	tag := p.im[0].GetActions()
 	if tag.GetLocalPref().GetValue() != 90 || tag.GetCommunity().GetType() != apipb.CommunityAction_TYPE_ADD || tag.GetCommunity().GetCommunities()[0] != "65169:200" {
 		t.Fatalf("TAG-FABRIC-IN actions = %v", tag)
 	}
@@ -88,25 +88,6 @@ func TestHostPrefix(t *testing.T) {
 	}
 }
 
-func TestASOccurrences(t *testing.T) {
-	re := regexp.MustCompile(asOccurrences(65501, 4))
-	for path, want := range map[string]bool{
-		"65500 65501 65501 65501 65501":       true,
-		"65501 65501 65501 65501":             true,
-		"65500 65501 1 65501 2 65501 3 65501": true,
-		"65500 65501 65501 65501":             false,
-		"65500 165501 65501 65501 65501":      false,
-		"65500 655011 65501 65501 65501":      false,
-	} {
-		if got := re.MatchString(path); got != want {
-			t.Errorf("%q: match %v, want %v", path, got, want)
-		}
-	}
-	if strings.Contains(asOccurrences(1, 2), "_") {
-		t.Fatal("GoBGP replaces _ in AS path regular expressions")
-	}
-}
-
 // Two GoBGP servers: the fabric (AS 65500) sends three routes to BOOTy's
 // server (AS 4210000017; the session has local-as 65501 and allowas-in 3)
 // with the template import route-map. Mirrors FRR bgp_route_map topo2
@@ -119,8 +100,8 @@ func TestPolicyInGoBGP(t *testing.T) {
 	booty := startServer(t, 4210000017, "192.0.2.17", -1)
 	addr := "127.0.0.1"
 	// BOOTy peers with local-as 65501 like in production. The fabric
-	// paths carry the router AS of BOOTy, which GoBGP v4 does not check
-	// for a local-as session, so the policy has to reject them.
+	// paths carry the router AS of BOOTy. GoBGP counts it against
+	// allow-own-as like FRR (bgp_route.c, aspath_loop_check on bgp->as).
 	if err := fabric.AddPeer(ctx, &apipb.AddPeerRequest{Peer: &apipb.Peer{
 		Conf:      &apipb.PeerConf{NeighborAddress: addr, PeerAsn: 65501},
 		Transport: &apipb.Transport{PassiveMode: true},
@@ -154,7 +135,7 @@ func TestPolicyInGoBGP(t *testing.T) {
 		localAS uint32
 	}{{addr, 65500, port, 65501}, {"127.0.0.2", 65502, port2, 0}} {
 		if err := booty.AddPeer(ctx, &apipb.AddPeerRequest{Peer: &apipb.Peer{
-			Conf:      &apipb.PeerConf{NeighborAddress: peer.addr, PeerAsn: peer.asn, LocalAsn: peer.localAS},
+			Conf:      &apipb.PeerConf{NeighborAddress: peer.addr, PeerAsn: peer.asn, LocalAsn: peer.localAS, AllowOwnAsn: 3},
 			Transport: &apipb.Transport{RemotePort: uint32(peer.port)}, //nolint:gosec // test port
 			AfiSafis:  ipv4Families(),
 			Timers:    &apipb.Timers{Config: &apipb.TimersConfig{ConnectRetry: 1}},
@@ -208,6 +189,143 @@ func TestPolicyInGoBGP(t *testing.T) {
 	if len(sent) != 1 || sent[0] != "192.0.2.17/32" {
 		t.Errorf("other peer received %v, want only 192.0.2.17/32", sent)
 	}
+}
+
+// GoBGP rejects a path that carries the router AS more often than
+// allowas-in permits on a session with local-as 65501, in every address
+// family, for eBGP and for iBGP (remote-as equal to the local-as). FRR:
+// bgp_route.c, aspath_loop_check on bgp->as.
+func TestRouterASLoopCheck(t *testing.T) {
+	const routerAS, localAS = 4210000017, 65501
+	families := []string{"ipv4-unicast", "ipv6-unicast", "l2vpn-evpn"}
+	for name, tt := range map[string]struct {
+		remoteAS uint32
+		allow    int
+		want     []int // occurrences of the router AS in the accepted paths
+	}{
+		"eBGP allowas-in 3":  {65500, 3, []int{0, 3}},
+		"eBGP no allowas-in": {65500, 0, []int{0}},
+		"iBGP allowas-in 3":  {localAS, 3, []int{0, 3}},
+		"iBGP no allowas-in": {localAS, 0, []int{0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			port := freePort(t)
+			fabric := startServer(t, tt.remoteAS, "10.0.0.1", port)
+			booty := startServer(t, routerAS, "192.0.2.17", -1)
+			s := &network.BGPSession{
+				RemoteASN: tt.remoteAS, LocalASN: localAS, Internal: tt.remoteAS == localAS, AllowASIn: tt.allow,
+				IPv4Unicast: true, IPv6Unicast: true, L2VPNEVPN: true, ConnectRetry: 1, KeepaliveTime: 3, HoldTime: 9,
+			}
+			if err := fabric.AddPeer(ctx, &apipb.AddPeerRequest{Peer: &apipb.Peer{
+				Conf:      &apipb.PeerConf{NeighborAddress: "127.0.0.1", PeerAsn: localAS},
+				Transport: &apipb.Transport{PassiveMode: true},
+				AfiSafis:  sessionFamilies(s),
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			for i, n := range []int{4, 3, 0} { // the rejected path first
+				for _, family := range families {
+					addLoopRoute(t, fabric, family, i, n, routerAS)
+				}
+			}
+			peer := buildSessionPeer(&Config{ASN: routerAS}, s, "127.0.0.1")
+			peer.Transport.RemotePort = uint32(port) //nolint:gosec // test port
+			if err := booty.AddPeer(ctx, &apipb.AddPeerRequest{Peer: peer}); err != nil {
+				t.Fatal(err)
+			}
+			got := func() map[string][]int {
+				out := map[string][]int{}
+				for i, af := range sessionFamilies(s) {
+					for _, paths := range listPaths(t, booty, af.GetConfig().GetFamily()) {
+						out[families[i]] = append(out[families[i]], asCount(paths[0], routerAS))
+					}
+					slices.Sort(out[families[i]])
+				}
+				return out
+			}
+			want := map[string][]int{}
+			for _, family := range families {
+				want[family] = tt.want
+			}
+			// The Adj-RIB-In also counts the rejected paths as received, so
+			// with three received paths per family no update is missing.
+			done := func() bool {
+				n := 0
+				if err := booty.ListPeer(ctx, &apipb.ListPeerRequest{}, func(p *apipb.Peer) {
+					for _, af := range p.GetAfiSafis() {
+						if st := af.GetState(); st.GetReceived() == 3 && st.GetAccepted() == uint64(len(tt.want)) {
+							n++
+						}
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return n == len(families) && reflect.DeepEqual(got(), want)
+			}
+			tick := time.NewTicker(100 * time.Millisecond)
+			defer tick.Stop()
+			timeout := time.After(30 * time.Second)
+			for !done() {
+				select {
+				case <-tick.C:
+				case <-timeout:
+					t.Fatalf("accepted paths by occurrences of the router AS = %v, want %v, of 3 received paths per family", got(), want)
+				}
+			}
+		})
+	}
+}
+
+// addLoopRoute adds route i of a family with n times as in its AS path.
+func addLoopRoute(t *testing.T, s *server.BgpServer, family string, i, n int, as uint32) {
+	t.Helper()
+	var (
+		fam     *apipb.Family
+		nlri    *apipb.NLRI
+		nextHop = "192.0.2.1"
+		err     error
+	)
+	switch family {
+	case "ipv4-unicast":
+		fam = &apipb.Family{Afi: apipb.Family_AFI_IP, Safi: apipb.Family_SAFI_UNICAST}
+		nlri = &apipb.NLRI{Nlri: &apipb.NLRI_Prefix{Prefix: &apipb.IPAddressPrefix{Prefix: fmt.Sprintf("203.0.113.%d", i), PrefixLen: 32}}}
+	case "ipv6-unicast":
+		nextHop = "2001:db8::1"
+		fam = &apipb.Family{Afi: apipb.Family_AFI_IP6, Safi: apipb.Family_SAFI_UNICAST}
+		nlri = &apipb.NLRI{Nlri: &apipb.NLRI_Prefix{Prefix: &apipb.IPAddressPrefix{Prefix: fmt.Sprintf("2001:db8:1::%d", i), PrefixLen: 128}}}
+	default:
+		fam = &apipb.Family{Afi: apipb.Family_AFI_L2VPN, Safi: apipb.Family_SAFI_EVPN}
+		if nlri, err = buildEVPNType5NLRI(mustRD(t, "65169:3000"), fmt.Sprintf("203.0.113.%d/32", i), "0.0.0.0", 3000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attrs := []*apipb.Attribute{originIGP(), {Attr: &apipb.Attribute_MpReach{MpReach: &apipb.MpReachNLRIAttribute{
+		Family: fam, NextHops: []string{nextHop}, Nlris: []*apipb.NLRI{nlri},
+	}}}}
+	if n > 0 {
+		attrs = append(attrs, &apipb.Attribute{Attr: &apipb.Attribute_AsPath{AsPath: &apipb.AsPathAttribute{
+			Segments: []*apipb.AsSegment{{Type: apipb.AsSegment_TYPE_AS_SEQUENCE, Numbers: slices.Repeat([]uint32{as}, n)}},
+		}}})
+	}
+	if err := addPath(s, &apipb.Path{Family: fam, Nlri: nlri, Pattrs: attrs}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// asCount is how often as is in the AS path of p.
+func asCount(p *apipb.Path, as uint32) int {
+	n := 0
+	for _, a := range p.GetPattrs() {
+		for _, seg := range a.GetAsPath().GetSegments() {
+			for _, v := range seg.GetNumbers() {
+				if v == as {
+					n++
+				}
+			}
+		}
+	}
+	return n
 }
 
 func startServerAt(t *testing.T, asn uint32, id, listen string, port int) *server.BgpServer {
@@ -539,8 +657,8 @@ func TestPolicyPeersNative(t *testing.T) {
 				ifacePeers: map[string]string{"eth1": "fe80::1%eth1"},
 			}
 			want := []policyPeer{
-				{name: "fe80::1%eth1", addr: netip.MustParseAddr("fe80::1%eth1"), routeMaps: maps, localAS: 65501, routerAS: 65000, allowASIn: 3, requirePolicy: true, families: all},
-				{name: "198.51.100.1", addr: netip.MustParseAddr("198.51.100.1"), routeMaps: maps, allowASIn: 3, requirePolicy: tt.numbered, families: all},
+				{name: "fe80::1%eth1", addr: netip.MustParseAddr("fe80::1%eth1"), routeMaps: maps, requirePolicy: true, families: all},
+				{name: "198.51.100.1", addr: netip.MustParseAddr("198.51.100.1"), routeMaps: maps, requirePolicy: tt.numbered, families: all},
 			}
 			if got := u.policyPeers(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("policyPeers =\n%+v\nwant\n%+v", got, want)

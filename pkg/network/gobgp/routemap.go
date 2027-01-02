@@ -3,12 +3,10 @@
 package gobgp
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 
 	apipb "github.com/osrg/gobgp/v4/api"
@@ -17,15 +15,12 @@ import (
 	"github.com/telekom/BOOTy/pkg/network"
 )
 
-// policyPeer is a BGP peer with the route-maps and local-as that the
-// policies must cover.
+// policyPeer is a BGP peer with the route-maps that the policies must
+// cover.
 type policyPeer struct {
 	name      string     // GoBGP neighbor address
 	addr      netip.Addr // may carry a zone
 	routeMaps []network.SessionRouteMaps
-	localAS   uint32
-	routerAS  uint32
-	allowASIn int
 	// requirePolicy is "bgp ebgp-requires-policy" for an eBGP peer;
 	// families are its activated address families.
 	requirePolicy bool
@@ -58,7 +53,6 @@ type bgpPolicy struct {
 
 func buildPolicy(peers []policyPeer, maps []network.RouteMap, lists []network.CommunityList) (*bgpPolicy, error) {
 	p := &bgpPolicy{}
-	p.localASChecks(peers)
 	type key struct{ dir, rm, fam string }
 	members := map[key][]string{}
 	var order []key
@@ -223,57 +217,6 @@ func (p *bgpPolicy) requirePolicy(peers []policyPeer) {
 	}
 }
 
-// localASChecks rejects paths from a peer with "local-as N no-prepend
-// replace-as" that carry the router AS more often than allowas-in permits.
-// FRR checks both the router AS and the local-as (bgpd/bgp_route.c,
-// aspath_loop_check on bgp->as and change_local_as). GoBGP v4 checks only
-// the session's local AS (pkg/server/peer.go:719), which is the local-as
-// here and the router AS for the other peers.
-func (p *bgpPolicy) localASChecks(peers []policyPeer) {
-	type key struct {
-		as    uint32
-		count int
-	}
-	groups := map[key][]string{}
-	for _, peer := range peers {
-		if peer.localAS != 0 && peer.localAS != peer.routerAS {
-			k := key{peer.routerAS, peer.allowASIn}
-			groups[k] = append(groups[k], hostPrefix(peer.addr))
-		}
-	}
-	keys := make([]key, 0, len(groups))
-	for k := range groups {
-		keys = append(keys, k)
-	}
-	slices.SortFunc(keys, func(a, b key) int { return cmp.Or(cmp.Compare(a.as, b.as), cmp.Compare(a.count, b.count)) })
-	for _, k := range keys {
-		name := fmt.Sprintf("router-as-%d-%d", k.as, k.count)
-		p.sets = append(p.sets,
-			&apipb.DefinedSet{DefinedType: apipb.DefinedType_DEFINED_TYPE_NEIGHBOR, Name: name, List: groups[k]},
-			&apipb.DefinedSet{DefinedType: apipb.DefinedType_DEFINED_TYPE_AS_PATH, Name: name, List: []string{asOccurrences(k.as, k.count+1)}})
-		p.im = append(p.im, &apipb.Statement{
-			Name: name,
-			Conditions: &apipb.Conditions{
-				NeighborSet: &apipb.MatchSet{Type: apipb.MatchSet_TYPE_ANY, Name: name},
-				AsPathSet:   &apipb.MatchSet{Type: apipb.MatchSet_TYPE_ANY, Name: name},
-			},
-			Actions: &apipb.Actions{RouteAction: apipb.RouteAction_ROUTE_ACTION_REJECT},
-		})
-	}
-}
-
-// asOccurrences is a regular expression for an AS path string ("65500
-// 65501 65501") with at least n occurrences of as. It must not contain
-// "_", which GoBGP replaces.
-func asOccurrences(as uint32, n int) string {
-	a := strconv.FormatUint(uint64(as), 10)
-	parts := make([]string, n)
-	for i := range parts {
-		parts[i] = a
-	}
-	return "^(.* )?" + strings.Join(parts, "( .* | )") + "( .*)?$"
-}
-
 // hostPrefix is the neighbor set entry of a peer. A link-local address
 // keeps its zone ("fe80::1%eth0/128"), so peers with the same link-local
 // address on different interfaces have their own policy, like the
@@ -373,7 +316,7 @@ func (u *UnderlayTier) policyPeers() []policyPeer {
 				name = u.ifacePeers[s.Name]
 			}
 			add(policyPeer{
-				name: name, routeMaps: s.RouteMaps, localAS: s.LocalASN, routerAS: u.cfg.ASN, allowASIn: s.AllowASIn,
+				name: name, routeMaps: s.RouteMaps,
 				requirePolicy: s.EBGPRequiresPolicy && !s.Internal, families: sessionFamilyNames(s),
 			})
 		}
@@ -388,13 +331,13 @@ func (u *UnderlayTier) policyPeers() []policyPeer {
 	all := []string{"ipv4-unicast", "ipv6-unicast", "l2vpn-evpn"}
 	for _, name := range u.ifacePeers {
 		add(policyPeer{
-			name: name, routeMaps: maps, localAS: u.cfg.LocalAS, routerAS: u.cfg.ASN, allowASIn: int(u.cfg.AllowASIn),
+			name: name, routeMaps: maps,
 			requirePolicy: u.cfg.EBGPRequiresPolicy, families: all,
 		})
 	}
 	ebgp := u.cfg.RemoteASN != 0 && u.cfg.RemoteASN != u.cfg.ASN
 	for _, name := range u.cfg.NeighborAddrs {
-		add(policyPeer{name: name, routeMaps: maps, allowASIn: int(u.cfg.AllowASIn), requirePolicy: u.cfg.EBGPRequiresPolicy && ebgp, families: all})
+		add(policyPeer{name: name, routeMaps: maps, requirePolicy: u.cfg.EBGPRequiresPolicy && ebgp, families: all})
 	}
 	return out
 }

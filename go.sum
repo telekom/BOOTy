@@ -4,8 +4,8 @@ github.com/GehirnInc/crypt v0.0.0-20230320061759-8cc1b52080c5 h1:IEjq88XO4PuBDcv
 github.com/GehirnInc/crypt v0.0.0-20230320061759-8cc1b52080c5/go.mod h1:exZ0C/1emQJAw5tHOaUDyY1ycttqBAPcxuzf7QbY6ec=
 github.com/MaxRink/dhcp v0.0.0-20260901064844-234b97448fae-booty.2 h1:izpsZ0TkT/xxKyaiY/qift0rU+itH+uvRcjaXfmZMno=
 github.com/MaxRink/dhcp v0.0.0-20260901064844-234b97448fae-booty.2/go.mod h1:tGfUTcnFYGYvVNCaZZhwlJySU/fQQxh9TmpsFzWXnnY=
-github.com/MaxRink/gobgp/v4 v4.11.0-booty.6 h1:DBo3EH36l6xZYURRst9W/lH2mNKf9hFza3Mc9X4XsrI=
-github.com/MaxRink/gobgp/v4 v4.11.0-booty.6/go.mod h1:5egCmsCa7GE6uMYr+AezWJrvYjPVbWb9Qt7IQ5rzHd0=
+github.com/MaxRink/gobgp/v4 v4.13.0-booty.1 h1:2Rf1XF0uhqI8mbOFXrIMVpSvkqN6Cu4oeQhEGozofLE=
+github.com/MaxRink/gobgp/v4 v4.13.0-booty.1/go.mod h1:chjMuEGHUeex/naZXTsT0KbzX3WfOsdunehy06pHruE=
 github.com/MaxRink/gopacket v1.7.4-booty.2 h1:f3nwO/gu5wwVjNx/EPrvSUaMfqq2reWYmQ6A54I2CnM=
 github.com/MaxRink/gopacket v1.7.4-booty.2/go.mod h1:QKowPlTLrQU2rqV5C5I14Aoaid3l8da3kbddibc/Wgk=
 github.com/MaxRink/netlink v1.3.1-booty.1 h1:QjaC7D12/UI44ax3GHd8e9om31k9qnjjEdPWT30PuII=
@@ -117,8 +117,6 @@ github.com/openpubkey/opkssh v0.21.0 h1:bES2oWiQpqZIEOzIznblpoHpa069Xz8B0bajYL7N
 github.com/openpubkey/opkssh v0.21.0/go.mod h1:sx83VMkWRx6ofm+TB8BZhCOINlH7wDZZfElf452x9r0=
 github.com/openwall/yescrypt-go v1.0.0 h1:jsGk48zkFvtUjGVOhYPGh+CS595JmTRcKnpggK2AON4=
 github.com/openwall/yescrypt-go v1.0.0/go.mod h1:e6CWtFizUEOUttaOjeVMiv1lJaJie3mfOtLJ9CCD6sA=
-github.com/orcaman/concurrent-map/v2 v2.0.1 h1:jOJ5Pg2w1oeB6PeDurIYf6k9PQ+aTITr/6lP/L/zp6c=
-github.com/orcaman/concurrent-map/v2 v2.0.1/go.mod h1:9Eq3TG2oBe5FirmYWQfYO5iH1q0Jv47PLaNK++uCdOM=
 github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
 github.com/pelletier/go-toml/v2 v2.4.3/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
 github.com/pierrec/lz4/v4 v4.2.0 h1:2H7H6la+rnH1saHFGCLfLrBebIki/TENdfOSCJwu21Y=
