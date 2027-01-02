@@ -109,6 +109,8 @@ func TestWithCode(t *testing.T) {
 		{"checksum sentinel wins", "stream-image", fmt.Errorf("copy: %w", image.ErrChecksumMismatch), "BOOTY-IMG-003"},
 		{"format probe", "stream-image", image.ErrFormatProbe, "BOOTY-IMG-004"},
 		{"all disks in use", "wipe-disks", disk.ErrAllDisksInUse, "BOOTY-DSK-010"},
+		{"one disk in use", "wipe-disks", disk.ErrDiskInUse, "BOOTY-DSK-010"},
+		{"no disk", "decommission-wipe", disk.ErrNoDisk, "BOOTY-DSK-030"},
 		{"in-use check", "decommission-wipe", disk.ErrInUseCheck, "BOOTY-DSK-010"},
 		{"ambiguous root", "parse-partitions", disk.ErrAmbiguousRootPartition, "BOOTY-DSK-012"},
 		{"efi vars", "remove-efi-entries", ErrEFIVarsUnavailable, "BOOTY-EFI-002"},

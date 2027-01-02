@@ -56,7 +56,7 @@ and, with `OOB_EFI_VAR`, in the `BootyLastResult` UEFI variable.
 | `BOOTY-DSK-007` | hardware | `wipe-disks` | Disk wipe or secure erase failed. |
 | `BOOTY-DSK-008` | hardware | `apply-partition-layout` | Applying the partition layout failed. |
 | `BOOTY-DSK-009` | hardware | `partprobe` | Partition table re-read failed. |
-| `BOOTY-DSK-010` | environment | `*` | Target disk in use, or the in-use check failed. |
+| `BOOTY-DSK-010` | environment | `*` | Disk in use, or the in-use check failed. |
 | `BOOTY-DSK-011` | permanent | `parse-partitions` | Partitions of the target disk not found. |
 | `BOOTY-DSK-012` | permanent | `*` | Ambiguous root partition candidates. |
 | `BOOTY-DSK-013` | hardware | `mirror-root` | Root mirror setup failed. |
@@ -78,6 +78,7 @@ and, with `OOB_EFI_VAR`, in the `BootyLastResult` UEFI variable.
 | `BOOTY-EFI-013` | environment | `apply-secureboot-updates` | Reading the Secure Boot updates of the image or the KEK, db or dbx variable, or preparing the efivarfs write, failed. A firmware refusal of an update is a warning. SECUREBOOT_APPLY_DBX_UPDATES=false skips the step. |
 | `BOOTY-DSK-027` | permanent | `close-encrypted-disk` | Closing the LUKS2 mapping or growing the encrypted data partition failed. |
 | `BOOTY-DSK-029` | hardware | `crypto-erase` | Crypto-erase of a LUKS2 device before the deprovision wipe failed: damaged header, cryptsetup luksErase, overwrite or check. DEPROVISION_CRYPTO_ERASE=false skips it. |
+| `BOOTY-DSK-030` | hardware | `*` | Deprovisioning found no disk to wipe: a driver is missing, a disk controller failed, or the bus scan took longer than DISK_SETTLE_TIMEOUT_SEC. The disks may keep their data. |
 | `BOOTY-EFI-001` | environment | `mount-efivarfs` | Mounting efivarfs failed. |
 | `BOOTY-EFI-002` | environment | `*` | EFI variables unavailable. |
 | `BOOTY-EFI-014` | permanent | `*` | Secure Boot is on, and the image or layout for a new A/B or PARTITION_LAYOUT installation (also a qcow2 image, which cannot be checked) or the ESP of an A/B upgrade has no signed boot loader. Found before the disk changes. |

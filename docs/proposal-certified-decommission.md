@@ -21,7 +21,7 @@ host record.
 
 ## Problem and motivation
 
-- `MODE=decommission` wipes every disk and logs failures without stopping
+- `MODE=decommission` wipes every disk and fails when a disk was not wiped
   (`docs/caprf-integration.md`). It produces no evidence.
 - Audits and customer contracts can require proof of sanitization per
   drive.
@@ -30,7 +30,7 @@ host record.
 
 | Area | Today | Reference |
 |------|-------|-----------|
-| Decommission | Wipe all disks and EFI entries; failures logged. CAPRF `force-clean` uses it. | `docs/caprf-integration.md` |
+| Decommission | Wipe all disks and EFI entries; a disk that was not wiped fails the run. CAPRF `force-clean` uses it. | `docs/caprf-integration.md` |
 | Secure erase | Provisioning only; silent `wipefs` fallbacks (fix in progress separately). | `pkg/disk/manager.go` |
 | Report | None. | |
 

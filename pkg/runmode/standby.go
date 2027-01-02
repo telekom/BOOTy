@@ -48,10 +48,10 @@ type standbyDeprovisioner interface {
 	Deprovision(context.Context) error
 }
 
-// skippedDiskReporter is the optional deprovisioner capability that names
-// the disks in use that a wipe of all disks skipped.
-type skippedDiskReporter interface {
-	SkippedDisks() []string
+// noMediumReporter is the optional deprovisioner capability that names the
+// removable drives without a medium that a wipe of all disks left out.
+type noMediumReporter interface {
+	DrivesWithoutMedium() []string
 }
 
 // eraseFallbackReporter is the optional deprovisioner capability that names
@@ -62,7 +62,7 @@ type eraseFallbackReporter interface {
 
 // The orchestrator must keep the capabilities, or the ACK loses the notes.
 var (
-	_ skippedDiskReporter   = (*provision.Orchestrator)(nil)
+	_ noMediumReporter      = (*provision.Orchestrator)(nil)
 	_ eraseFallbackReporter = (*provision.Orchestrator)(nil)
 )
 
@@ -462,8 +462,8 @@ func (m *StandbyMode) handleDeprovision(ctx context.Context, cmd config.Command,
 	}
 
 	message := ackMessage("deprovisioning complete", keys)
-	if s, ok := orch.(skippedDiskReporter); ok {
-		message += provision.NotWipedNote(s.SkippedDisks())
+	if d, ok := orch.(noMediumReporter); ok {
+		message += provision.NoMediumNote(d.DrivesWithoutMedium())
 	}
 	if r, ok := orch.(eraseFallbackReporter); ok {
 		message += provision.EraseFallbackNote(r.SecureEraseFallbacks())

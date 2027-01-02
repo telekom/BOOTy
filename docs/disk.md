@@ -238,10 +238,9 @@ Such a disk is not touched:
 - A wipe of all disks (hard deprovision without a disk override,
   `decommission`, `WIPE_ALL_DISKS=true`, secure erase of all disks) skips the
   disk with a WARN line naming it and the mount, and wipes the other disks.
-  The deprovision success status names the skipped disks
-  (`deprovisioning complete; not wiped, in use: /dev/sdX`), and so does the
-  `completed` ACK of a standby deprovision command. When every disk
-  is in use, nothing is wiped and the run fails.
+  A deprovision then fails with `not wiped, disk in use: /dev/sdX`; the error
+  names it also next to a disk whose wipe failed. Provisioning goes on. When
+  every disk is in use, nothing is wiped and the run fails.
 
 If `/proc/self/mountinfo` cannot be read, or sysfs (`/sys/dev/block`,
 `/sys/class/block`, `/sys/fs/btrfs/<uuid>/devices`) is missing or does not
@@ -266,17 +265,24 @@ disk.
 
 "All disks" means every entry in `/sys/block` except the virtual devices listed
 in [Automatic Detection](#automatic-detection). This includes removable media,
-but not a removable drive without a medium, such as an empty BMC virtual floppy.
-A read-only disk can not be wiped and fails a deprovision.
+but not a removable drive without a medium, such as an empty BMC virtual
+floppy. The success status and the `completed` ACK name such a drive
+(`; not wiped, no medium: /dev/sdX`). A read-only disk can not be wiped and
+fails a deprovision.
+
+A deprovision that wipes all disks fails with `BOOTY-DSK-030` when BOOTy finds
+no disk: a driver can be missing, a disk controller can be defective, or the bus
+scan can take longer than `DISK_SETTLE_TIMEOUT_SEC`. The disks may then still
+hold their data.
 
 | Mode | Wipe behaviour |
 | --- | --- |
 | `provision` | Wipe of the target disk. With `SECURE_ERASE=true`, a hardware erase of the target disk. |
 | `provision` with `WIPE_ALL_DISKS=true` | All disks: with `DISCARD_NVME=true`, `blkdiscard` on each NVMe disk, then a wipe of each disk. BOOTy logs failed disk wipes and continues, but the run fails when the selected target disk is in use, when every disk is in use or when the in-use check cannot be made; a disk in use is skipped. `SECURE_ERASE` has no effect. `DISK_DEVICE` does not limit the wipe. |
-| `deprovision` (alias `hard`) | `DISK_DEVICE` set: wipe only that disk. `DISK_DEVICE` empty: wipe of all disks. A failed disk fails the run. |
-| `deprovision` with `WIPE_ALL_DISKS=true` | `DISK_DEVICE` empty: the legacy wipe of all disks (`blkdiscard` on NVMe with `DISCARD_NVME=true`, then a wipe of each disk). BOOTy tries every disk; a failed disk wipe fails the run and the error names the disk (a disk in use is skipped, and the run fails when every disk is in use or the in-use check cannot be made). `DISK_DEVICE` set: wipe only that disk. |
+| `deprovision` (alias `hard`) | `DISK_DEVICE` set: wipe only that disk. `DISK_DEVICE` empty: wipe of all disks. BOOTy tries every disk. A disk that was not wiped, also because it is in use, fails the run, and the error names it. So does a host without any disk. With a mirror, `DISK_DEVICE` also wipes the second disk, and BOOTy tries both. |
+| `deprovision` with `WIPE_ALL_DISKS=true` | `DISK_DEVICE` empty: the legacy wipe of all disks (`blkdiscard` on NVMe with `DISCARD_NVME=true`, then a wipe of each disk). Errors are the same as in the row above. `DISK_DEVICE` set: wipe only that disk. |
 | `soft-deprovision` (alias `soft`) | No wipe. BOOTy renames `grub.cfg` to `grub.cfg.bak` in `/boot/grub` (Debian) and `/boot/grub2` (RHEL) on the root partition. A `grub.cfg.bak` that already exists counts as done, so a rerun succeeds. If neither directory has a `grub.cfg` or a `grub.cfg.bak`, or the root cannot be unmounted after the rename, the run fails and BOOTy reports the error to `ERROR_URL`. |
-| `decommission` | Removal of all EFI boot entries, then a wipe of all disks. BOOTy tries every disk; a failed disk wipe fails the run and the error names the disk. A disk in use is skipped, and the run fails when every disk is in use or the in-use check cannot be made. With `DISCARD_NVME=true`, `blkdiscard` runs on each NVMe disk first. `DISK_DEVICE` and `SECURE_ERASE` have no effect. |
+| `decommission` | Removal of all EFI boot entries, then a wipe of all disks. BOOTy tries every disk. A disk that was not wiped, also because it is in use, fails the run, and the error names it. So does a host without any disk. With `DISCARD_NVME=true`, `blkdiscard` runs on each NVMe disk first. `DISK_DEVICE` and `SECURE_ERASE` have no effect. |
 | `dry-run` (or `DRY_RUN=true`) | No wipe. The dry-run checks do not write to disk. The disk check uses `DISK_DEVICE` or automatic detection and ignores `DISK_SERIAL`. |
 
 Exceptions in the `wipe-disks` step:

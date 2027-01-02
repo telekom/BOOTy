@@ -59,6 +59,9 @@ type Manager struct {
 	// eraseFallbacks are the disks that got the plain wipe instead of the
 	// secure erase.
 	eraseFallbacks []string
+	// withoutMedium are the removable drives that the wipe of all disks left
+	// out because they have no medium.
+	withoutMedium []string
 	// settled is shared by the copies. See WaitForStableDisks.
 	settled *settledDisks
 }
@@ -227,7 +230,8 @@ func (m *Manager) WipeFilesystemSignatures(ctx context.Context, device string) e
 // removable drive without a medium (card reader, BMC virtual floppy) has
 // nothing to wipe and is left out.
 // It fails when a disk could not be checked (ErrInUseCheck), when every
-// disk was skipped (ErrAllDisksInUse) or when a wipe failed.
+// disk was skipped (ErrAllDisksInUse), when there is no disk (ErrNoDisk) or
+// when a wipe failed.
 func (m *Manager) WipeAllDisks(ctx context.Context) (skipped []string, err error) {
 	slog.Info("wiping all disks", "quick", m.quickWipe)
 	blockDir := filepath.Join(m.sysfsRoot, "block")
@@ -254,8 +258,9 @@ func (m *Manager) WipeAllDisks(ctx context.Context) (skipped []string, err error
 			skipped = append(skipped, dev)
 			continue
 		}
-		if size, err := m.readDiskSizeBytes(name); err == nil && size == 0 && m.isRemovableMedia(name) {
-			slog.Warn("skipping removable media device", "device", dev)
+		if m.hasNoMedium(name) {
+			slog.Warn("removable drive has no medium, nothing to wipe", "device", dev)
+			m.withoutMedium = append(m.withoutMedium, dev)
 			continue
 		}
 		slog.Info("wiping disk", "device", dev)
@@ -278,8 +283,28 @@ func allDisksResult(op string, done int, skipped []string, errs []error) error {
 		return fmt.Errorf("%s done on %d disk(s) but %d failed: %w", op, done, len(errs), errors.Join(errs...))
 	case done == 0 && len(skipped) > 0:
 		return fmt.Errorf("%w (%s)", ErrAllDisksInUse, strings.Join(skipped, ", "))
+	case done == 0:
+		return ErrNoDisk
 	}
 	return nil
+}
+
+// DrivesWithoutMedium returns the removable drives that the wipe of all disks
+// left out because they have no medium.
+func (m *Manager) DrivesWithoutMedium() []string {
+	return slices.Clone(m.withoutMedium)
+}
+
+// hasNoMedium reports whether the drive is removable and empty, such as a card
+// reader or a BMC virtual floppy. An attribute that can not be read counts as
+// "has a medium", so the wipe tries the drive and can fail.
+func (m *Manager) hasNoMedium(name string) bool {
+	size, err := m.readDiskSizeBytes(name)
+	if err != nil || size != 0 {
+		return false
+	}
+	removable, err := os.ReadFile(filepath.Join(m.sysfsRoot, "block", name, "removable"))
+	return err == nil && strings.TrimSpace(string(removable)) == "1"
 }
 
 // DiscardNVMeDisks runs blkdiscard on every NVMe disk, like wipe_all_disks

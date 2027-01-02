@@ -49,7 +49,7 @@ erase certificate per disk that a decommission process can keep as evidence.
 | Secure erase | NVMe `format --ses=1`, ATA Security Erase with `hdparm`, `wipefs` fallbacks. | `pkg/disk/manager.go` (`SecureEraseDisk`, `secureEraseNVMe`, `secureEraseSATA`) |
 | In-use guard | `CheckNotInUse` before erase. | `pkg/disk/inuse.go` |
 | Health | `disk-presence`, `disk-ioerr` (warning), memory ECC, CPU, NIC link, thermal. | `pkg/health/` |
-| Decommission | Wipes all disks and EFI entries; failures logged, not fatal. | `docs/caprf-integration.md` (Modes) |
+| Decommission | Wipes all disks and EFI entries; a disk that was not wiped fails the run. | `docs/caprf-integration.md` (Modes) |
 
 ## Goals
 

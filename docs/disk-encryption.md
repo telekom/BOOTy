@@ -418,8 +418,7 @@ look at the provisioning layout. `soft-deprovision` wipes nothing and does not r
 
 **Fail closed.** A damaged header (the magic is there, the header does not
 parse), a failed `luksErase`, `dd` or check fails the run with
-`BOOTY-DSK-029` before the wipe, also in `decommission`, which otherwise
-does not stop on disk errors. A missing `cryptsetup` in the ramdisk fails
+`BOOTY-DSK-029` before the wipe of any disk, also in `decommission`. A missing `cryptsetup` in the ramdisk fails
 too when a LUKS2 header is found. Set `DEPROVISION_CRYPTO_ERASE=false` to
 deprovision such a host with the wipe only.
 

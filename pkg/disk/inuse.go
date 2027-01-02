@@ -56,6 +56,13 @@ var ErrInUseCheck = errors.New("cannot check whether it is in use")
 // disk because each one is in use.
 var ErrAllDisksInUse = errors.New("no disk wiped: every disk is in use")
 
+// ErrDiskInUse marks a wipe of all disks that had to skip a disk in use.
+var ErrDiskInUse = errors.New("not wiped, disk in use")
+
+// ErrNoDisk is the error of a wipe of all disks that found no disk. The disks
+// may be there but hidden, so a caller that must clear them can not go on.
+var ErrNoDisk = errors.New("no disk found to wipe (driver missing, controller fault or slow bus scan?)")
+
 // InUseError is the refusal of CheckNotInUse for a disk that is in use. A
 // wipe of all disks skips such a disk; a wipe of a selected disk fails.
 type InUseError struct {

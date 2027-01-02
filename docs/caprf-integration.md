@@ -92,9 +92,9 @@ changed.
 | `MODE` | What BOOTy does |
 |--------|-----------------|
 | `provision` | Runs the provisioning pipeline: writes the image to the target disk and configures the installed OS. |
-| `deprovision`, `hard` | Crypto-erases the LUKS2 headers on the disks it wipes (`DEPROVISION_CRYPTO_ERASE`), wipes the disks and removes the EFI boot entries. Without a disk override it wipes every disk. |
+| `deprovision`, `hard` | Crypto-erases the LUKS2 headers on the disks it wipes (`DEPROVISION_CRYPTO_ERASE`), wipes the disks and removes the EFI boot entries. Without a disk override it wipes every disk, and a disk that was not wiped or a host without any disk fails the run. |
 | `soft-deprovision`, `soft` | Renames `grub.cfg` to `grub.cfg.bak` in `/boot/grub` and `/boot/grub2` on the installed root. The disk is not wiped. An existing `grub.cfg.bak` counts as done, so a rerun succeeds. If no `grub.cfg` or `grub.cfg.bak` exists, or the root cannot be unmounted after the rename, BOOTy reports an error, not success. |
-| `decommission` | Crypto-erases the LUKS2 headers (this step fails the run on an error), removes every EFI boot entry in `BootOrder` (failures are logged) and wipes every disk. BOOTy tries every disk; a disk that could not be wiped fails the run with an error that names it. CAPRF uses this mode for the `force-clean` annotation. |
+| `decommission` | Crypto-erases the LUKS2 headers (this step fails the run on an error), removes every EFI boot entry in `BootOrder` (failures are logged) and wipes every disk. BOOTy tries every disk; a disk that was not wiped, also because it is in use, fails the run with an error that names it. So does a host where BOOTy finds no disk. CAPRF uses this mode for the `force-clean` annotation. |
 | `standby` | Sends a heartbeat to `HEARTBEAT_URL` every 30 seconds and long polls `COMMANDS_URL` (`?wait=20`), at most every 10 seconds. It runs the `provision`, `deprovision`, `reboot` and `health-check` commands. Both URLs are required. See [Agent mode contract](#agent-mode-contract). |
 | `dry-run` | Runs read-only checks (configuration, image, disk, EFI, health) and reports the result. It does not set up the network and does not write to disks. `DRY_RUN=true` selects this mode. |
 | `check` | Runs the hardware health checks and reports the result. |
@@ -341,7 +341,7 @@ files are files, not vars.
 |---------|--------|-----------------|
 | `provision` | Success | ACK `completed`, then like a provision run: kexec, reboot or power off. |
 | `provision` | Failure | ACK `failed`, then `RESCUE_MODE`. With `RESCUE_MODE=wait` the ACK comes before the wait. |
-| `deprovision` | Success | ACK `completed`; when the wipe of all disks skipped disks in use, the message ends with `; not wiped, in use: <disks>`. With `STANDBY_DEPROVISION_SUCCESS_ACTION=standby`: send `standby` to `INIT_URL` and go on with heartbeats and polls in the same boot. Otherwise reboot, or power off with `SUCCESS_ACTION=poweroff`. |
+| `deprovision` | Success | ACK `completed`; when the wipe of all disks left out removable drives without a medium, the message ends with `; not wiped, no medium: <drives>`. With `STANDBY_DEPROVISION_SUCCESS_ACTION=standby`: send `standby` to `INIT_URL` and go on with heartbeats and polls in the same boot. Otherwise reboot, or power off with `SUCCESS_ACTION=poweroff`. |
 | `deprovision` | Failure | ACK `failed`, then reboot, or wait with `FAILURE_ACTION=wait`. |
 | `reboot` | | ACK `completed`, then reboot. |
 | `health-check` | | ACK `completed` with message `healthy`, stay in standby. |

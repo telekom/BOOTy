@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/telekom/BOOTy/pkg/config"
@@ -23,7 +22,7 @@ import (
 // Mode "soft-deprovision" (or "soft") renames grub.cfg to make the system unbootable.
 // Mode "deprovision" or "hard" (default) wipes all disks and removes EFI boot entries.
 // Mode "decommission" removes all EFI boot entries on a best-effort basis and
-// wipes all disks. It tries every disk; a failed wipe fails the run.
+// wipes all disks. It tries every disk; a disk that was not wiped fails the run.
 func (o *Orchestrator) Deprovision(ctx context.Context) error {
 	defer watchdog.Idle()
 	mode := o.cfg.Mode
@@ -70,8 +69,9 @@ func (o *Orchestrator) deprovisionSteps(mode string) []Step {
 		steps = append(steps, Step{"soft-deprovision", o.softDeprovision})
 	case "decommission":
 		steps = append(steps,
-			// Before the wipe, so the installed OS does not boot again when
-			// the wipe of a disk fails the run.
+			// Before the wipe, so the installed OS usually does not boot
+			// again when the wipe of a disk fails the run. The firmware can
+			// still find a loader at the removable media path of the ESP.
 			Step{"mount-efivarfs", o.mountEFIVarsBestEffort},
 			Step{"remove-all-efi-entries", o.removeAllEFIBootEntries},
 			Step{"crypto-erase", o.cryptoErase},
@@ -179,27 +179,44 @@ func (o *Orchestrator) decommissionWipe(ctx context.Context) error {
 		// wipe_all_disks discards NVMe disks before the signature wipe.
 		o.disk.DiscardNVMeDisks(ctx)
 	}
-	if err := o.wipeEveryDisk(ctx); err != nil {
+	if err := o.wipeEveryDisk(ctx, false); err != nil {
 		return err
 	}
 	o.log.Info("decommission: disk wipe complete")
 	return nil
 }
 
-// wipeEveryDisk wipes every disk, like the legacy wipe_all_disks. It tries all
-// disks. A deprovision then fails with an error that names the disks that were
-// not wiped; provisioning logs them and goes on. A failed in-use check, or every
-// disk in use, always fails the run: then BOOTy can not tell what it wiped.
-func (o *Orchestrator) wipeEveryDisk(ctx context.Context) error {
-	skipped, err := o.disk.WipeAllDisks(ctx)
-	o.skippedDisks = skipped
+// wipeEveryDisk wipes every disk, or erases it in hardware. It tries all disks.
+// A deprovision fails when a disk was not wiped, also because it is in use, and
+// when there is no disk; the error names the disks. Provisioning logs failed
+// wipes and goes on, but fails after a failed in-use check and when every disk
+// is in use: then BOOTy can not tell what it wiped.
+func (o *Orchestrator) wipeEveryDisk(ctx context.Context, secureErase bool) error {
+	wipe := o.disk.WipeAllDisks
+	if secureErase {
+		o.log.Info("secure erase enabled, performing hardware-level erase on all disks")
+		wipe = o.disk.SecureEraseAllDisks
+	}
+	skipped, err := wipe(ctx)
+	inUse := strings.Join(skipped, ", ")
 	switch {
-	case err != nil && config.IsDeprovisionMode(o.cfg.Mode), errors.Is(err, disk.ErrInUseCheck), errors.Is(err, disk.ErrAllDisksInUse):
+	case errors.Is(err, disk.ErrAllDisksInUse):
+		return err
+	case !config.IsDeprovisionMode(o.cfg.Mode):
+		if errors.Is(err, disk.ErrInUseCheck) {
+			return err
+		}
+		if err != nil {
+			o.log.Warn("disk wipe failed, continuing", "error", err)
+		}
+		return nil
+	case inUse == "":
 		return err
 	case err != nil:
-		o.log.Warn("disk wipe failed, continuing", "error", err)
+		// Only text, so the failure code stays the one of the failed wipe.
+		return fmt.Errorf("%w; %s: %s", err, disk.ErrDiskInUse.Error(), inUse)
 	}
-	return nil
+	return fmt.Errorf("%w: %s", disk.ErrDiskInUse, inUse)
 }
 
 func (o *Orchestrator) removeAllEFIBootEntries(ctx context.Context) error {
@@ -380,7 +397,7 @@ func renameGRUBConfig(cfg, bak string) (bool, error) {
 }
 
 func (o *Orchestrator) reportDeprovisionSuccess(ctx context.Context) error {
-	message := "deprovisioning complete handoff=" + deprovisionHandoff(o.cfg) + o.cryptoEraseNote + NotWipedNote(o.skippedDisks) + o.eraseFallbackNote()
+	message := "deprovisioning complete handoff=" + deprovisionHandoff(o.cfg) + o.cryptoEraseNote + NoMediumNote(o.DrivesWithoutMedium()) + o.eraseFallbackNote()
 	return o.reportTerminalSuccess(ctx, "deprovisioning", message)
 }
 
@@ -404,10 +421,13 @@ func deprovisionHandoff(cfg *config.MachineConfig) string {
 	}
 }
 
-// SkippedDisks returns the disks in use that the wipe of all disks of the
-// last run skipped.
-func (o *Orchestrator) SkippedDisks() []string {
-	return slices.Clone(o.skippedDisks)
+// DrivesWithoutMedium returns the removable drives that the wipe of all disks
+// of the last run left out because they have no medium.
+func (o *Orchestrator) DrivesWithoutMedium() []string {
+	if o.disk == nil {
+		return nil
+	}
+	return o.disk.DrivesWithoutMedium()
 }
 
 // SecureEraseFallbacks returns the disks of the last run that got the plain
@@ -432,13 +452,13 @@ func EraseFallbackNote(disks []string) string {
 	return "; secure erase not done, wiped instead (SECURE_ERASE_FALLBACK=wipe): " + strings.Join(disks, ", ")
 }
 
-// NotWipedNote is the status and ACK suffix that names skipped disks, or
-// "" when no disk was skipped.
-func NotWipedNote(disks []string) string {
-	if len(disks) == 0 {
+// NoMediumNote is the status and ACK suffix that names the removable drives
+// without a medium, or "" when there are none.
+func NoMediumNote(drives []string) string {
+	if len(drives) == 0 {
 		return ""
 	}
-	return "; not wiped, in use: " + strings.Join(disks, ", ")
+	return "; not wiped, no medium: " + strings.Join(drives, ", ")
 }
 
 func canonicalBlockDevice(device string) string {

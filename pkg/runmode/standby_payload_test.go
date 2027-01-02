@@ -179,26 +179,26 @@ func TestStandbyCommandConfigIsADeepCopy(t *testing.T) {
 	}
 }
 
-// skippingDeprovisioner reports disks in use that its wipe skipped and
-// disks that got the wipe instead of the secure erase.
-type skippingDeprovisioner struct{ skipped, fallbacks []string }
+// skippingDeprovisioner reports drives without a medium that its wipe left out
+// and disks that got the wipe instead of the secure erase.
+type skippingDeprovisioner struct{ noMedium, fallbacks []string }
 
 func (skippingDeprovisioner) Deprovision(context.Context) error { return nil }
-func (s skippingDeprovisioner) SkippedDisks() []string          { return s.skipped }
+func (s skippingDeprovisioner) DrivesWithoutMedium() []string   { return s.noMedium }
 func (s skippingDeprovisioner) SecureEraseFallbacks() []string  { return s.fallbacks }
 
-// The completed ACK names the disks in use that the wipe of all disks
-// skipped, like the success status.
+// The completed ACK names the drives without a medium that the wipe of all
+// disks left out, like the success status.
 func TestStandbyDeprovisionAckNamesSkippedDisks(t *testing.T) {
 	mode, provider := payloadStandby(t, []config.Command{{ID: "d1", Type: "deprovision", Payload: []byte("HOSTNAME=x")}},
 		func(*config.MachineConfig) error { return nil })
 	mode.deps.Cfg.Agent.DeprovisionSuccessAction = ""
 	mode.newDeprovisioner = func(*config.MachineConfig) standbyDeprovisioner {
-		return skippingDeprovisioner{skipped: []string{"/dev/sdc", "/dev/sdd"}, fallbacks: []string{"/dev/sda"}}
+		return skippingDeprovisioner{noMedium: []string{"/dev/sdc", "/dev/sdd"}, fallbacks: []string{"/dev/sda"}}
 	}
 
 	_ = mode.Run(context.Background())
-	want := "deprovisioning complete with payload keys HOSTNAME; not wiped, in use: /dev/sdc, /dev/sdd" +
+	want := "deprovisioning complete with payload keys HOSTNAME; not wiped, no medium: /dev/sdc, /dev/sdd" +
 		"; secure erase not done, wiped instead (SECURE_ERASE_FALLBACK=wipe): /dev/sda"
 	if provider.ackMessages[0] != want {
 		t.Fatalf("ack message = %q, want %q", provider.ackMessages[0], want)
