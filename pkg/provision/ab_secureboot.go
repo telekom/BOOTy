@@ -215,6 +215,10 @@ func (o *Orchestrator) checkUpgradeESP(ctx context.Context) error {
 	if err := o.requireABSecureBootUpgrade(ctx); err != nil {
 		return err
 	}
+	// stream-image checks it too, for an upgrade with Secure Boot off.
+	if err := o.checkTargetSlotSpace(); err != nil {
+		return err
+	}
 	return o.disableABTrial(ctx)
 }
 

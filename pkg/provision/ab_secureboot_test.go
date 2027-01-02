@@ -5,6 +5,7 @@ package provision
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -198,24 +199,36 @@ func TestCheckSecureBootLoaderUpgradeESP(t *testing.T) {
 
 // A refused image does not end the trial boot that an earlier upgrade staged.
 func TestRefusedImageKeepsABTrial(t *testing.T) {
-	withSecureBoot(t, true)
-	esp := t.TempDir()
-	writeVendorESP(t, esp)
-	writeFile(t, filepath.Join(esp, "EFI/ubuntu/grub.cfg"), abslot.GRUBConfig("aa"))
-	trial := abslot.Selection{Slot: "a", Try: "b"}
-	if err := abslot.WriteSelection(esp, "aa", trial); err != nil {
-		t.Fatal(err)
-	}
-	oldInspect := inspectImagePartitions
-	t.Cleanup(func() { inspectImagePartitions = oldInspect })
-	inspectImagePartitions = func(context.Context, string, string, int) (image.Partitions, error) {
-		return image.Partitions{SeparateBoot: true}, nil
-	}
-	if err := newUpgrade(t, abSecureBootConfig(true), esp).checkBootLoaderImage(context.Background()); !errors.Is(err, image.ErrSeparateBoot) {
-		t.Fatalf("err = %v", err)
-	}
-	if got, err := abslot.ReadSelection(esp, "aa"); err != nil || got != trial {
-		t.Fatalf("selection = %+v, %v", got, err)
+	oldInspect, oldSize := inspectImagePartitions, blockDeviceSize
+	t.Cleanup(func() { inspectImagePartitions, blockDeviceSize = oldInspect, oldSize })
+	blockDeviceSize = func(string) (int64, error) { return 1000, nil }
+	for _, tc := range []struct {
+		code  string
+		parts image.Partitions
+		err   error
+	}{
+		{code: "BOOTY-IMG-010", parts: image.Partitions{SeparateBoot: true}},
+		{code: "BOOTY-IMG-011", parts: image.Partitions{SeparateBoot: true, Boot: &image.BootUsage{RootUsed: 951}}},
+		{code: "BOOTY-IMG-012", err: fmt.Errorf("%w: no such label", image.ErrSourceRoot)},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			withSecureBoot(t, true)
+			esp := t.TempDir()
+			writeVendorESP(t, esp)
+			writeFile(t, filepath.Join(esp, "EFI/ubuntu/grub.cfg"), abslot.GRUBConfig("aa"))
+			trial := abslot.Selection{Slot: "a", Try: "b"}
+			if err := abslot.WriteSelection(esp, "aa", trial); err != nil {
+				t.Fatal(err)
+			}
+			inspectImagePartitions = func(context.Context, string, string, int) (image.Partitions, error) { return tc.parts, tc.err }
+			err := newUpgrade(t, abSecureBootConfig(true), esp).checkBootLoaderImage(context.Background())
+			if codeFor("check-secureboot-loader", err) != tc.code || !isPermanent(err) {
+				t.Fatalf("err = %v, want a permanent %s", err, tc.code)
+			}
+			if got, err := abslot.ReadSelection(esp, "aa"); err != nil || got != trial {
+				t.Fatalf("selection = %+v, %v", got, err)
+			}
+		})
 	}
 }
 
