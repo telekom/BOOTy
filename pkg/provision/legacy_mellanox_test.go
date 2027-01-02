@@ -198,6 +198,7 @@ func TestSetupMellanoxLegacyNumVFsOverride(t *testing.T) {
 		t.Fatalf("mstconfig calls = %v, want %v", got, want)
 	}
 
+	sriovJournalPath = filepath.Join(t.TempDir(), "next-boot.json")
 	cmd = newMockCommander()
 	cmd.setResult("mstconfig -d", []byte("NUM_OF_VFS 16\n"), nil)
 	c = newTestConfigurator(t, cmd)
