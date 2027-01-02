@@ -38,7 +38,7 @@ func TestABConfirmRepairsVM(t *testing.T) {
 	m := newABSecureBootVM(t, dir)
 
 	m.installAB("install", v1, map[string]string{"AB_CONFIRM": "node-ready", "AB_CONFIRM_STABLE_SECONDS": "15"})
-	m.checkReported(api, "first boot", "A", "1", abconfirm.PhaseConfirmed, "")
+	requireLine(t, m.checkReported(api, "first boot", "A", "1", abconfirm.PhaseConfirmed, ""), "SECUREBOOT=1")
 
 	const unit = "etc/systemd/system/booty-e2e-grub-install.service"
 	wanted := filepath.Join("etc/systemd/system/multi-user.target.wants", filepath.Base(unit))
@@ -89,5 +89,5 @@ func TestABConfirmRepairsVM(t *testing.T) {
 	m.checkReported(api, "boot with a damaged environment file", "B", "2", abconfirm.PhaseFailed, "u1")
 	m.installAB("upgrade b to a repairs the environment file", v1, confirmedUpgrade("b", "u3"))
 	m.checkReported(api, "slot a becomes permanent", "A", "1", abconfirm.PhaseConfirmed, "u3")
-	m.checkReported(api, "firmware boot after the repair", "A", "1", abconfirm.PhaseConfirmed, "u3")
+	requireLine(t, m.checkReported(api, "firmware boot after the repair", "A", "1", abconfirm.PhaseConfirmed, "u3"), "SECUREBOOT=1")
 }
