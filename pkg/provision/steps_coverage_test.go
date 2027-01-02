@@ -146,6 +146,28 @@ func TestOrchestratorConfigureGRUB_WritesConfig(t *testing.T) {
 	}
 }
 
+func TestClearForcePartUUID(t *testing.T) {
+	ab, layout := &config.MachineConfig{}, &config.MachineConfig{}
+	ab.Provision.Image.Mode = config.ImageModeAB
+	layout.Provision.Disk.PartitionLayout = &config.PartitionLayout{}
+	for _, tc := range []struct {
+		name string
+		cfg  *config.MachineConfig
+		want bool
+	}{{"A/B", ab, true}, {"layout", layout, true}, {"whole disk", &config.MachineConfig{}, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, _ := newTestOrchestratorWithCommander(t, tc.cfg, &mockProvider{})
+			if err := o.clearForcePartUUID(); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(o.config.rootDir, "etc/default/grub.d/99-booty-partuuid.cfg"))
+			if got := strings.Contains(string(data), "\nGRUB_FORCE_PARTUUID=\n"); got != tc.want || os.IsNotExist(err) == tc.want {
+				t.Fatalf("file %q, err %v, want it %v", data, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestOrchestratorConfigureGRUB_NoCloudDatasourceEnabled(t *testing.T) {
 	cfg := &config.MachineConfig{}
 	cfg.Provision.CloudInit.Enabled = true

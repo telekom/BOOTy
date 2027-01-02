@@ -96,7 +96,8 @@ the active slot.
 
 BOOTy writes `root=PARTLABEL=BOOTY-ROOT-A` or `root=PARTLABEL=BOOTY-ROOT-B` into
 the GRUB defaults of the target root. Kexec and firmware boots then use the
-same root slot.
+same root slot. BOOTy also clears `GRUB_FORCE_PARTUUID` there, which Ubuntu images
+of some clouds set: GRUB would first boot without the initramfs.
 
 A/B mode does not create an EFI NVRAM boot entry. The firmware starts the
 removable loader `EFI/BOOT/BOOTX64.EFI` (`BOOTAA64.EFI` on arm64) instead. With

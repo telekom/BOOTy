@@ -515,8 +515,12 @@ func dracutMirrorConf(arrayLines []string) string {
 	return b.String()
 }
 
+// noForcePartUUID clears a value that Ubuntu images of some clouds set: GRUB then
+// first boots without initramfs from the root partition of the image.
+const noForcePartUUID = "GRUB_FORCE_PARTUUID=\n"
+
 const mirrorGrubConfig = "# Written by BOOTy: the root filesystem is a RAID1 array. Booting by the\n" +
-	"# PARTUUID of one member would bypass the array.\nGRUB_FORCE_PARTUUID=\n"
+	"# PARTUUID of one member would bypass the array.\n" + noForcePartUUID
 
 // configureMdadm records the root array in the installed system and rebuilds
 // its initramfs so the array is assembled before the root filesystem mounts.

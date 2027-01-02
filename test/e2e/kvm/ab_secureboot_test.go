@@ -30,6 +30,7 @@ echo "VERSION=$(cat /etc/booty-e2e-version)"
 echo "ROOT_UUID=$(findmnt -no UUID /)"
 echo "ROOT_FSTAB=$(awk '$2 == "/" {print $1}' /etc/fstab)"
 echo "CMDLINE=$(cat /proc/cmdline)"
+echo "FORCE_PARTUUID=$(grep -c GRUB_FORCE_PARTUUID /boot/grub/grub.cfg)"
 echo "` + modCheckEnd + `"
 systemctl poweroff --no-block
 `
@@ -87,8 +88,12 @@ func prepareABImages(t *testing.T, osImage, dir string) (v1, v2 string) {
 			}
 		}
 		writeImageFile(t, root, "etc/fstab", []byte(strings.Join(keep, "\n")))
-		// Names the partition of the unmodified cloud image.
-		_ = os.Remove(filepath.Join(root, "etc/default/grub.d/40-force-partuuid.cfg"))
+		// As in the images of some clouds. BOOTy clears it.
+		partUUID := strings.TrimSpace(string(runOutput(t, "read the image root PARTUUID", "blkid", "-p", "-s", "PART_ENTRY_UUID", "-o", "value", loop+"p1")))
+		if partUUID == "" {
+			t.Fatal("the root partition of the image has no PARTUUID")
+		}
+		writeImageFile(t, root, "etc/default/grub.d/40-force-partuuid.cfg", []byte("GRUB_FORCE_PARTUUID="+partUUID+"\n"))
 		writeImageFile(t, root, "usr/local/lib/booty-modsign-check.sh", []byte(abCheckScript))
 		writeImageFile(t, root, "etc/systemd/system/booty-modsign-check.service", []byte(modCheckUnit))
 		if err := os.Symlink("/etc/systemd/system/booty-modsign-check.service",
@@ -197,6 +202,7 @@ func requireRunningSlot(t *testing.T, report, secureBoot, slot, version string) 
 		t.Fatalf("Secure Boot is on, but the kernel is not locked down:\n%s", report)
 	}
 	requireLine(t, report, "SLOT=BOOTY-ROOT-"+slot)
+	requireLine(t, report, "FORCE_PARTUUID=0")
 	requireLine(t, report, "VERSION="+version)
 }
 
@@ -321,6 +327,7 @@ func TestPartitionLayoutSecureBootVM(t *testing.T) {
 	report := m.check("first boot with a partition layout")
 	requireLine(t, report, "SECUREBOOT=1")
 	requireLine(t, report, "SLOT=layout-root")
+	requireLine(t, report, "FORCE_PARTUUID=0")
 	requireLine(t, report, "VERSION=1")
 }
 

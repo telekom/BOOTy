@@ -835,7 +835,7 @@ const luksDracutKeyConfText = "# Written by BOOTy: removed by " + luksUnitName +
 // PARTUUID first, which cannot open the volume. Recovery entries boot into
 // a root shell after the TPM2 unlocked the root.
 const luksGrubDefaults = "# Written by BOOTy (docs/disk-encryption.md).\n" +
-	"GRUB_FORCE_PARTUUID=\nGRUB_DISABLE_RECOVERY=true\n"
+	noForcePartUUID + "GRUB_DISABLE_RECOVERY=true\n"
 
 // luksGrubDefaultsText is luksGrubDefaults; with lvm the kernel command line
 // also names the LUKS2 volume and VG tcaas for the initramfs. The command
