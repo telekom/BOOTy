@@ -34,6 +34,7 @@ type BootUsage struct {
 	Size     int64 // of the /boot partition
 	Used     int64 // on its file system
 	RootUsed int64 // on the root file system, or the size of a root that is not ext2/3/4
+	RootSize int64 // of the root partition
 }
 
 // hasSeparateBoot reports an extended boot partition (XBOOTLDR), or a Linux
@@ -106,12 +107,12 @@ func bootUsage(ctx context.Context, src io.Reader, parts []sfdiskPartition, root
 		pos = start + int64(len(head))
 		used[part.Number] = extUsed(head[1024:])
 	}
-	usage := &BootUsage{Size: boot.Size * gptSectorSize, Used: used[boot.Number], RootUsed: used[root.Number]}
+	usage := &BootUsage{Size: boot.Size * gptSectorSize, Used: used[boot.Number], RootUsed: used[root.Number], RootSize: root.Size * gptSectorSize}
 	if usage.Used == 0 {
 		return nil, nil //nolint:nilnil // not ext2/3/4
 	}
 	if usage.RootUsed == 0 {
-		usage.RootUsed = root.Size * gptSectorSize
+		usage.RootUsed = usage.RootSize
 	}
 	return usage, nil
 }

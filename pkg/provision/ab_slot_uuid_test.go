@@ -234,12 +234,12 @@ func TestABActiveSlotUUIDIsReadBeforeTheErase(t *testing.T) {
 	// So does a target slot that is too small for the /boot of the image, whatever
 	// size is configured.
 	writeFile(t, device+"3", strings.Repeat("x", 1000))
-	o.bootMergeSpace = 951
+	o.bootMergeSpace = 1001
 	err = o.streamABImage(context.Background(), "https://image.example/os.raw", nil)
 	if codeFor("stream-image", err) != "BOOTY-IMG-011" || !isPermanent(err) || len(cmd.wiped) != 0 {
 		t.Fatalf("err = %v, wiped %q", err, cmd.wiped)
 	}
-	o.bootMergeSpace = 950
+	o.bootMergeSpace = 1000
 	if err := o.checkTargetSlotSpace(); err != nil {
 		t.Fatal(err)
 	}

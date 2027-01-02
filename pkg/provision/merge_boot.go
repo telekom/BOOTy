@@ -35,7 +35,9 @@ func (o *Orchestrator) checkSeparateBoot(parts image.Partitions) error {
 	}
 	// The root holds the copy of the partition and the merged files at the same
 	// time. Five percent are for the metadata of the larger file system.
-	o.bootMergeSpace = parts.Boot.RootUsed + parts.Boot.Size + parts.Boot.Used
+	need := parts.Boot.RootUsed + parts.Boot.Size + parts.Boot.Used
+	// Before that, the whole root partition of the image is written.
+	o.bootMergeSpace = max(need+need/19, parts.Boot.RootSize)
 	if have := o.newRootSize(); have > 0 {
 		return o.checkBootMergeSpace(have)
 	}
@@ -43,8 +45,8 @@ func (o *Orchestrator) checkSeparateBoot(parts image.Partitions) error {
 }
 
 func (o *Orchestrator) checkBootMergeSpace(have int64) error {
-	if need := o.bootMergeSpace; need > have/100*95 {
-		return &PermanentError{Err: fmt.Errorf("%w: image %s needs %d MiB and 5%% reserve, the root has %d MiB",
+	if need := o.bootMergeSpace; need > have {
+		return &PermanentError{Err: fmt.Errorf("%w: image %s needs %d MiB, the new root has %d MiB",
 			errBootSpace, image.RedactURL(o.bestImageURL), need>>20, have>>20)}
 	}
 	return nil

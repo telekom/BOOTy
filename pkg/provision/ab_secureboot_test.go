@@ -209,6 +209,7 @@ func TestRefusedImageKeepsABTrial(t *testing.T) {
 	}{
 		{code: "BOOTY-IMG-010", parts: image.Partitions{SeparateBoot: true}},
 		{code: "BOOTY-IMG-011", parts: image.Partitions{SeparateBoot: true, Boot: &image.BootUsage{RootUsed: 951}}},
+		{code: "BOOTY-IMG-011", parts: image.Partitions{SeparateBoot: true, Boot: &image.BootUsage{RootUsed: 1, RootSize: 1001}}},
 		{code: "BOOTY-IMG-012", err: fmt.Errorf("%w: no such label", image.ErrSourceRoot)},
 	} {
 		t.Run(tc.code, func(t *testing.T) {

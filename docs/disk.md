@@ -728,6 +728,7 @@ in the image:
   signed URL must stay valid until the end of the second read. Sources that can be read
   only once are not supported; the check before the wipe already reads the image.
 - **Space:** the new root holds a temporary copy of the partition and then its files.
+  The root partition of the image must also fit into it.
   BOOTy checks this before the wipe (`BOOTY-IMG-011`). An upgrade compares it with the
   real size of the target slot, before it erases that slot. Without a fixed size there is
   no check before the wipe: for a root partition with the rest of the disk, and for a

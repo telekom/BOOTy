@@ -54,7 +54,7 @@ func TestInspectPartitionsBootUsage(t *testing.T) {
 		t.Fatalf("/boot without an ext file system: %+v", got)
 	}
 	putExt(raw, testBootStart, 1<<32+500, 400)
-	if got := inspect(); got == nil || *got != (BootUsage{Size: testBootSize, Used: (1<<32 + 100) * 4096, RootUsed: 16 * gptSectorSize}) {
+	if got := inspect(); got == nil || *got != (BootUsage{Size: testBootSize, Used: (1<<32 + 100) * 4096, RootUsed: 16 * gptSectorSize, RootSize: 16 * gptSectorSize}) {
 		t.Fatalf("root without an ext file system: %+v", got)
 	}
 	putExt(raw, 4096*gptSectorSize, 300, 100)
