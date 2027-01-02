@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/telekom/t-caas-go-library/pkg/redact"
+
+	"github.com/telekom/BOOTy/pkg/sriov"
 )
 
 // legacyMellanoxNumVFs is the NUM_OF_VFS value the CAPRF legacy provisioner
@@ -25,6 +27,8 @@ var (
 	pciDevicesRoot = "/sys/bus/pci/devices"
 	// lookPath finds host binaries. Tests replace it.
 	lookPath = exec.LookPath
+	// sriovJournalPath is the boot journal of stored settings. Tests replace it.
+	sriovJournalPath = sriov.DefaultJournalPath
 )
 
 // legacyConnectXDeviceIDs are the PCI device IDs that match the lspci
@@ -45,7 +49,8 @@ var mstconfigNumVFs = regexp.MustCompile(`(?m)^\s*NUM_OF_VFS\s+(\d+)`)
 
 // setupMellanoxLegacy raises NUM_OF_VFS to at least numVFs on every
 // ConnectX Ethernet function, like setup_mellanox_num_of_vfs in the CAPRF
-// legacy provision.sh. It returns whether firmware values changed.
+// legacy provision.sh. It returns whether firmware values changed in this boot,
+// also in an earlier run of BOOTy: they still need the reboot.
 func (c *Configurator) setupMellanoxLegacy(ctx context.Context, numVFs int) (bool, error) {
 	if numVFs <= 0 {
 		numVFs = legacyMellanoxNumVFs
@@ -65,6 +70,7 @@ func (c *Configurator) setupMellanoxLegacy(ctx context.Context, numVFs int) (boo
 		return false, nil
 	}
 	changed := false
+	journal := &sriov.Journal{Path: sriovJournalPath}
 	for _, nic := range nics {
 		out, err := c.disk.Run(ctx, "mstconfig", "-d", nic, "q")
 		if err != nil {
@@ -79,8 +85,14 @@ func (c *Configurator) setupMellanoxLegacy(ctx context.Context, numVFs int) (boo
 			return changed, fmt.Errorf("mstconfig query %s: %w", nic, err)
 		}
 		slog.Info("mellanox: current NUM_OF_VFS", "nic", nic, "current", current)
+		scope := "mstconfig " + nic
 		if current >= numVFs {
+			changed = changed || journal.Has(scope, sriov.SettingMaxVFs, strconv.Itoa(current))
 			continue
+		}
+		// Before the write: the entry counts only with the value in the NIC.
+		if err := journal.Record(scope, sriov.SettingMaxVFs, strconv.Itoa(numVFs)); err != nil {
+			return changed, fmt.Errorf("mstconfig set %s: %w", nic, err)
 		}
 		if out, err := c.disk.Run(ctx, "mstconfig", "-y", "-d", nic, "s", fmt.Sprintf("NUM_OF_VFS=%d", numVFs)); err != nil {
 			return changed, fmt.Errorf("mstconfig set %s: %s: %w", nic, truncateOutput(out), err)

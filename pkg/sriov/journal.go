@@ -61,20 +61,17 @@ func (j *Journal) Has(scope, setting, value string) bool {
 	return false
 }
 
-// Record remembers a stored setting and writes the journal file.
+// Record remembers a stored setting and writes the journal file. It keeps the
+// earlier values of the setting: when the write of a new one fails, the NIC still
+// has an earlier one that needs the reboot.
 func (j *Journal) Record(scope, setting, value string) error {
 	if j == nil {
 		return nil
 	}
 	j.load()
-	kept := j.entries[:0]
-	for _, e := range j.entries {
-		if e.Scope != scope || e.Setting != setting {
-			kept = append(kept, e)
-		}
+	if !j.Has(scope, setting, value) {
+		j.entries = append(j.entries, JournalEntry{scope, setting, value})
 	}
-	kept = append(kept, JournalEntry{scope, setting, value})
-	j.entries = kept
 	if j.Path == "" {
 		return nil
 	}
@@ -85,8 +82,14 @@ func (j *Journal) Record(scope, setting, value string) error {
 	if err := os.MkdirAll(filepath.Dir(j.Path), 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("SR-IOV journal directory: %w", err)
 	}
-	if err := os.WriteFile(j.Path, data, 0o600); err != nil {
+	// A failed write must not lose the entries of the old file.
+	tmp := j.Path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return fmt.Errorf("write SR-IOV journal: %w", err)
+	}
+	if err := os.Rename(tmp, j.Path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("rename SR-IOV journal: %w", err)
 	}
 	return nil
 }

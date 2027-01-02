@@ -531,6 +531,33 @@ func TestLockdownBlocksReadableNV(t *testing.T) {
 	}
 }
 
+// TestRaiseBlockedBeforeFirstWrite: one adapter has devlink, the other only an
+// mstconfig that can read. The raise fails before it stores the first limit.
+func TestRaiseBlockedBeforeFirstWrite(t *testing.T) {
+	lockKernel(t)
+	n := newMlx5NIC()
+	p0, other := mlx5Ports()
+	other.PCIAddress = "0000:5e:00.0"
+	cmd := &fakeCmd{out: map[string]string{queryCmd("mstconfig", other.PCIAddress): "Configurations: Default Current Next Boot\n" +
+		"SRIOV_EN False(0) True(1) True(1)\nNUM_OF_VFS 0 8 8\n"}}
+	changed, err := RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{n.backend(), NewMstconfig(cmd)}, nil, []PF{p0, other}, 32)
+	if !errors.Is(err, ErrFirmwareLockdown) || changed || len(n.sets) != 0 {
+		t.Fatalf("%v changed %v sets %v", err, changed, n.sets)
+	}
+}
+
+// TestRaiseJournalFailure: without the journal a later run could not ask for the
+// reboot, so nothing is stored.
+func TestRaiseJournalFailure(t *testing.T) {
+	lockKernel(t)
+	n := newMlx5NIC()
+	p0, _ := mlx5Ports()
+	changed, err := RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{n.backend()}, &Journal{Path: t.TempDir()}, []PF{p0}, 32)
+	if err == nil || changed || len(n.sets) != 0 {
+		t.Fatalf("%v changed %v sets %v", err, changed, n.sets)
+	}
+}
+
 // TestRaiseResume: a new run in the same boot finds the raised limit stored,
 // but not active, and must still ask for the reboot. A limit that was high
 // before does not.
