@@ -37,12 +37,16 @@ type fakeNode struct {
 	healthy func(time.Duration) bool
 	lease   func(time.Duration) time.Duration
 	boot    string
-	down    time.Duration // reports fail until then
+	fails   func(time.Duration) bool // reads fail, or nil
+	down    time.Duration            // reports fail until then
 	phases  []string
 }
 
 func (n *fakeNode) Health(context.Context) (Health, error) {
 	t := time.Since(n.start)
+	if n.fails != nil && n.fails(t) {
+		return Health{}, errors.New("timeout")
+	}
 	return Health{Ready: n.healthy(t), BootID: n.boot, Lease: n.start.Add(n.lease(t)), LeaseDuration: 40 * time.Second}, nil
 }
 
@@ -69,6 +73,7 @@ func TestService(t *testing.T) {
 		host    fakeHost
 		healthy func(time.Duration) bool
 		lease   func(time.Duration) time.Duration // every 10 s by default
+		fails   func(time.Duration) bool
 		boot    string
 		down    time.Duration
 		uptime  time.Duration
@@ -111,6 +116,16 @@ func TestService(t *testing.T) {
 			}
 			return renewals(time.Hour)(d)
 		}, commit: true, at: 230 * time.Second, phases: []string{"trial", "confirmed"}},
+		{name: "one failed request after the timeout", healthy: after(14 * time.Minute), fails: func(d time.Duration) bool {
+			return d == 15*time.Minute+30*time.Second
+		}, commit: true, at: 16 * time.Minute, phases: []string{"trial", "confirmed"}},
+		{name: "a failed request at the end", healthy: always, fails: func(d time.Duration) bool { return d == 2*time.Minute },
+			commit: true, at: 2*time.Minute + 5*time.Second, phases: []string{"trial", "confirmed"}},
+		{name: "requests fail longer than the lease", healthy: after(14 * time.Minute), fails: after(15*time.Minute + time.Second),
+			reboot: true, at: 15*time.Minute + 45*time.Second, phases: []string{"trial", "failed"}},
+		{name: "the kubelet dies while requests fail", healthy: always, lease: renewals(time.Minute), fails: func(d time.Duration) bool {
+			return d > time.Minute && d < 100*time.Second
+		}, reboot: true, at: 15 * time.Minute, phases: []string{"trial", "failed"}},
 		{name: "API down", healthy: always, down: time.Hour, commit: true, at: 2 * time.Minute, phases: []string{"confirmed"}},
 		{name: "already selected", host: fakeHost{slot: Slot{Selected: true}}, healthy: after(time.Hour), phases: []string{"confirmed"}},
 		{name: "loader not of BOOTy", host: fakeHost{slotErr: ErrLoader}, healthy: always, phases: []string{"failed"}},
@@ -124,7 +139,7 @@ func TestService(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				host := tc.host
 				host.slot = Slot{Name: "b", UpgradeID: "u1", BootID: "boot", Selected: host.slot.Selected}
-				node := &fakeNode{start: time.Now(), healthy: tc.healthy, boot: "boot", down: tc.down, lease: tc.lease}
+				node := &fakeNode{start: time.Now(), healthy: tc.healthy, boot: "boot", down: tc.down, lease: tc.lease, fails: tc.fails}
 				if node.lease == nil {
 					node.lease = renewals(time.Hour)
 				}

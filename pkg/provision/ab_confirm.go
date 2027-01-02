@@ -38,39 +38,37 @@ WantedBy=multi-user.target
 // errNoABConfirm is the refusal of AB_CONFIRM.
 var errNoABConfirm = errors.New("AB_CONFIRM needs the service booty-ab-confirm in the ramdisk and the boot loader configuration of BOOTy on the EFI system partition")
 
-// checkABConfirm runs before the disk changes, because not every flavor of the
-// ramdisk has the service and the unsigned loader. Without that one and without
-// a signed loader in the image, a new installation uses grub-install, and that
-// GRUB does not read the slot selection.
-func (o *Orchestrator) checkABConfirm(ctx context.Context) error {
+// checkABConfirm runs before the disk changes, because the slim and micro
+// flavors have neither the service nor the unsigned loader. A new installation
+// without that one could use grub-install, and that GRUB does not read the slot
+// selection.
+func (o *Orchestrator) checkABConfirm() error {
 	ab := o.cfg.Provision.AB.WithDefaults()
 	if !o.isABImageMode() || ab.Confirm == "" {
 		return nil
 	}
-	if _, err := os.Stat(targetHelperAsset(abConfirmHelper)); err != nil {
-		return &PermanentError{Err: fmt.Errorf("%w: %w", errNoABConfirm, err)}
+	parts := []string{targetHelperAsset(abConfirmHelper)}
+	if !ab.PreserveExisting { // for an upgrade, pointFirmwareToActiveSlot looks at the loader
+		loader, err := efiRemovableLoaderName(runtime.GOARCH)
+		if err != nil {
+			return err
+		}
+		parts = append(parts, filepath.Join(efiFallbackAssetDirectory, loader))
 	}
-	if ab.PreserveExisting || o.signedLoaderRequired {
-		return nil // pointFirmwareToActiveSlot and checkSecureBootLoader look at the loader
-	}
-	loader, err := efiRemovableLoaderName(runtime.GOARCH)
-	if err != nil {
-		return err
-	}
-	_, err = os.Stat(filepath.Join(efiFallbackAssetDirectory, loader))
-	if errors.Is(err, os.ErrNotExist) {
-		return o.requireSignedLoaderInImage(ctx, errNoABConfirm)
-	}
-	if err != nil {
-		return fmt.Errorf("unsigned boot loader of the ramdisk: %w", err)
+	for _, path := range parts {
+		if _, err := os.Stat(path); err != nil {
+			return &PermanentError{Err: fmt.Errorf("%w: %w", errNoABConfirm, err)}
+		}
 	}
 	return nil
 }
 
 // abPanicParam makes a new slot that panics return to the active one. It is ""
-// when params has its own value.
+// outside of A/B
+// mode and when params has its own value.
 func abPanicParam(cfg *config.MachineConfig, params string) string {
 	if cfg == nil || cfg.Provision.AB.Confirm == "" ||
+		!strings.EqualFold(strings.TrimSpace(cfg.Provision.Image.Mode), config.ImageModeAB) ||
 		slices.ContainsFunc(strings.Fields(params), func(p string) bool { return strings.HasPrefix(p, "panic=") }) {
 		return ""
 	}

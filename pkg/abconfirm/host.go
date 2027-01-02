@@ -188,16 +188,15 @@ func checkLoader(esp, root, running string) (id, selected string, err error) {
 	return id, sel.Slot, nil
 }
 
-// checkVendorConfig verifies the second grub.cfg of a signed loader. The signed
-// GRUB of a distribution can read the file in the directory of its vendor
-// instead of the one next to it. BOOTy copies that GRUB from the
-// directory of the first vendor that has one for this architecture.
+// checkVendorConfig verifies the grub.cfg next to the shim and GRUB of a
+// distribution. The firmware can start these through EFI/BOOT or, after
+// grub-install in the installed system, through a boot entry or a shim in
+// EFI/BOOT, also on a host with the unsigned loader of BOOTy. The signed GRUB in
+// EFI/BOOT can read this file instead of the one next to it. BOOTy uses the
+// directory of the first vendor that has both for this architecture.
 func checkVendorConfig(esp string, want []byte) error {
 	arch := map[string]string{"amd64": "x64", "arm64": "aa64"}[runtime.GOARCH]
 	shimName, loader := "shim"+arch+".efi", "grub"+arch+".efi"
-	if signed, err := abslot.Files(filepath.Join(esp, "EFI", "BOOT"), loader); err != nil || len(signed) == 0 {
-		return err //nolint:wrapcheck // names the directory
-	}
 	for _, vendor := range []string{"ubuntu", "debian"} { // the order in which BOOTy looks for them
 		dir := filepath.Join(esp, "EFI", vendor)
 		shim, shimErr := abslot.Files(dir, shimName)
@@ -210,14 +209,18 @@ func checkVendorConfig(esp string, want []byte) error {
 		}
 		text, err := os.ReadFile(filepath.Join(dir, "grub.cfg")) //nolint:gosec // on the ESP, which has no symlinks
 		if err != nil {
-			return fmt.Errorf("configuration of the signed GRUB: %w", err)
+			return fmt.Errorf("configuration of the GRUB of %s: %w", vendor, err)
 		}
 		if !bytes.Equal(text, want) {
 			return fmt.Errorf("EFI/%s/grub.cfg is not the one of BOOTy", vendor)
 		}
 		return nil
 	}
-	return errors.New("no directory of the vendor of the signed GRUB in EFI/BOOT")
+	signed, err := abslot.Files(filepath.Join(esp, "EFI", "BOOT"), loader)
+	if err == nil && len(signed) > 0 {
+		err = errors.New("no directory of the vendor of the signed GRUB in EFI/BOOT")
+	}
+	return err //nolint:wrapcheck // names the directory
 }
 
 func upgradeID(stateFile string) (string, error) {

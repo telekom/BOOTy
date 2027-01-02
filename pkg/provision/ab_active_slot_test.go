@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -46,6 +47,7 @@ func fakeMounts(t *testing.T, devices map[string]string) map[string]bool {
 type abHost struct {
 	esp, a, b  string
 	unreadable string // device with an error at the mount
+	empty      string // device without a file system
 	confirm    string
 	uuid       string // of slot b
 }
@@ -67,7 +69,7 @@ func (h abHost) pointFirmware(t *testing.T) (o *Orchestrator, written map[string
 	written = fakeMounts(t, map[string]string{"/dev/sda1": h.esp, "/dev/sda2": h.a, "/dev/sda3": h.b})
 	mountRO := mountReadOnlyPart
 	mountReadOnlyPart = func(ctx context.Context, mgr *disk.Manager, device, dir string) error {
-		if device == h.unreadable {
+		if device == h.unreadable || device == h.empty {
 			return errors.New("bad superblock")
 		}
 		return mountRO(ctx, mgr, device, dir)
@@ -78,7 +80,10 @@ func (h abHost) pointFirmware(t *testing.T) (o *Orchestrator, written map[string
 	cfg := &config.MachineConfig{}
 	cfg.Provision.AB = config.ABConfig{PreserveExisting: true, ActiveSlot: config.ABSlotB, Confirm: h.confirm}
 	cfg.Provision.Image.Mode = config.ImageModeAB
-	o = newSlotUUIDOrchestrator(t, cfg, &slotUUIDCommander{mockCommander: newMockCommander(), uuids: map[string]string{"/dev/sda3": h.uuid}})
+	o = newSlotUUIDOrchestrator(t, cfg, &slotUUIDCommander{mockCommander: newMockCommander(), uuids: map[string]string{"/dev/sda3": h.uuid}, fail: map[string]error{h.empty: exitError(t, "2")}})
+	oldReadable := checkReadable
+	checkReadable = func(string) error { return nil }
+	t.Cleanup(func() { checkReadable = oldReadable })
 	o.bootPartition = "/dev/sda1"
 	return o, written, o.pointFirmwareToActiveSlot(context.Background())
 }
@@ -170,6 +175,7 @@ func TestPointFirmwareRefusesOtherSlot(t *testing.T) {
 		selection  string // "a" by default, "-" for a damaged file, "none" for no file
 		markers    string // "a" by default
 		unreadable string
+		empty      string
 		refused    bool
 		wantErr    bool
 	}{
@@ -187,6 +193,7 @@ func TestPointFirmwareRefusesOtherSlot(t *testing.T) {
 		{name: "no selection, without AB_CONFIRM", a: none, b: none, selection: "none", markers: "ab"},
 		{name: "no selection, only b is complete", a: confirm, b: confirm, selection: "none", markers: "b"},
 		{name: "no selection, a cannot be mounted", a: confirm, b: confirm, selection: "none", markers: "ab", unreadable: "/dev/sda2", wantErr: true},
+		{name: "damaged selection, a failed upgrade cleared a", a: confirm, b: confirm, selection: "-", markers: "b", empty: "/dev/sda2"},
 		{name: "b is selected without marker, GRUB starts a", a: confirm, b: confirm, selection: "b", refused: true},
 		{name: "b is selected and complete", a: confirm, b: confirm, selection: "b", markers: "ab", unreadable: "/dev/sda2"},
 		{name: "the selection cannot be read", a: confirm, b: confirm, selection: "dir", markers: "ab", wantErr: true},
@@ -208,7 +215,7 @@ func TestPointFirmwareRefusesOtherSlot(t *testing.T) {
 			for _, slot := range cmp.Or(tc.markers, "a") {
 				writeFile(t, filepath.Join(map[rune]string{'a': h.a, 'b': h.b}[slot], abslot.Marker("aa", string(slot))), "x")
 			}
-			h.unreadable = tc.unreadable
+			h.unreadable, h.empty = tc.unreadable, tc.empty
 			_, written, err := h.pointFirmware(t)
 			if errors.Is(err, errABSlotNotActive) != tc.refused || (err != nil) != (tc.refused || tc.wantErr) {
 				t.Fatalf("err = %v, want refusal %v", err, tc.refused)
@@ -223,8 +230,9 @@ func TestPointFirmwareRefusesOtherSlot(t *testing.T) {
 	}
 }
 
-// A package update can replace the grub.cfg of the vendor, which a signed GRUB
-// can read instead of the one in EFI/BOOT. The active slot is b.
+// A package update can replace the grub.cfg of the vendor. A signed GRUB can
+// read it instead of the one in EFI/BOOT, and with the unsigned loader the
+// firmware can start the GRUB of the vendor. The active slot is b.
 func TestPointFirmwareVendorConfig(t *testing.T) {
 	const active, other = "9a3e62be-0000-4000-8000-00000000000b", "9a3e62be-0000-4000-8000-00000000000a"
 	starts := func(uuid string) string {
@@ -253,29 +261,33 @@ func TestPointFirmwareVendorConfig(t *testing.T) {
 		{name: "of an earlier BOOTy, without AB_CONFIRM", vendorCfg: abslot.HandoffConfig(abslot.MarkerPrefix + "ee")},
 		{name: "of another installation", vendorCfg: abslot.GRUBConfig("ab"), refused: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newABHost(t, abslot.GRUBConfig("aa"))
-			_, grub, _ := writeVendorESP(t, h.esp)
-			writeFile(t, filepath.Join(h.esp, "EFI/BOOT", grub), "grub")
-			writeFile(t, filepath.Join(h.esp, "EFI/ubuntu/grub.cfg"), tc.vendorCfg)
-			if err := abslot.WriteSelection(h.esp, "aa", abslot.Selection{Slot: "b"}); err != nil {
-				t.Fatal(err)
-			}
-			writeFile(t, filepath.Join(h.b, abslot.Marker("aa", "b")), "x")
-			writeFile(t, filepath.Join(h.b, abslot.StateFile), "BOOTY_AB_CONFIRM="+tc.confirm+"\n")
-			h.uuid = active
-			_, written, err := h.pointFirmware(t)
-			if errors.Is(err, errABSlotNotActive) != tc.refused || (err != nil) != tc.refused {
-				t.Fatalf("err = %v, want refusal %v", err, tc.refused)
-			}
-			if tc.refused {
-				if len(written) > 0 && written["/dev/sda1"] {
-					t.Fatal("changed the ESP")
+		for _, signed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, signed %v", tc.name, signed), func(t *testing.T) {
+				h := newABHost(t, abslot.GRUBConfig("aa"))
+				_, grub, _ := writeVendorESP(t, h.esp)
+				if signed {
+					writeFile(t, filepath.Join(h.esp, "EFI/BOOT", grub), "grub")
 				}
-				return
-			}
-			requireESPFile(t, h.esp, "EFI/ubuntu/grub.cfg", abslot.GRUBConfig("aa"))
-		})
+				writeFile(t, filepath.Join(h.esp, "EFI/ubuntu/grub.cfg"), tc.vendorCfg)
+				if err := abslot.WriteSelection(h.esp, "aa", abslot.Selection{Slot: "b"}); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(h.b, abslot.Marker("aa", "b")), "x")
+				writeFile(t, filepath.Join(h.b, abslot.StateFile), "BOOTY_AB_CONFIRM="+tc.confirm+"\n")
+				h.uuid = active
+				_, written, err := h.pointFirmware(t)
+				if errors.Is(err, errABSlotNotActive) != tc.refused || (err != nil) != tc.refused {
+					t.Fatalf("err = %v, want refusal %v", err, tc.refused)
+				}
+				if tc.refused {
+					if len(written) > 0 && written["/dev/sda1"] {
+						t.Fatal("changed the ESP")
+					}
+					return
+				}
+				requireESPFile(t, h.esp, "EFI/ubuntu/grub.cfg", abslot.GRUBConfig("aa"))
+			})
+		}
 	}
 }
 
@@ -286,23 +298,21 @@ func TestCheckABConfirm(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name                                   string
-		preserve, helper, bundled, signed, off bool
-		refused                                bool
+		name                           string
+		preserve, helper, bundled, off bool
+		refused                        bool
 	}{
 		{name: "full flavor", helper: true, bundled: true},
-		{name: "micro flavor", refused: true},
-		{name: "micro flavor, upgrade", preserve: true, refused: true},
-		{name: "micro flavor, no AB_CONFIRM", off: true},
-		{name: "slim flavor, signed image", helper: true, signed: true},
-		{name: "slim flavor, unsigned image", helper: true, refused: true},
-		{name: "slim flavor, upgrade", helper: true, preserve: true},
+		{name: "slim and micro flavor", refused: true},
+		{name: "slim and micro flavor, upgrade", preserve: true, refused: true},
+		{name: "slim and micro flavor, no AB_CONFIRM", off: true},
+		{name: "no boot loader of BOOTy", helper: true, refused: true},
+		{name: "no boot loader of BOOTy, upgrade", helper: true, preserve: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			oldRoot, oldAssets, oldSigned := ramdiskRoot, efiFallbackAssetDirectory, hasSignedBootLoader
-			t.Cleanup(func() { ramdiskRoot, efiFallbackAssetDirectory, hasSignedBootLoader = oldRoot, oldAssets, oldSigned })
+			oldRoot, oldAssets := ramdiskRoot, efiFallbackAssetDirectory
+			t.Cleanup(func() { ramdiskRoot, efiFallbackAssetDirectory = oldRoot, oldAssets })
 			ramdiskRoot, efiFallbackAssetDirectory = t.TempDir(), t.TempDir()
-			hasSignedBootLoader = func(context.Context, string) (bool, error) { return tc.signed, nil }
 			if tc.helper {
 				mustMkdir(t, filepath.Join(ramdiskRoot, "usr/lib/booty"), 0o755)
 				writeFile(t, targetHelperAsset(abConfirmHelper), "x")
@@ -314,7 +324,7 @@ func TestCheckABConfirm(t *testing.T) {
 			if !tc.off {
 				cfg.Provision.AB.Confirm = config.ABConfirmNodeReady
 			}
-			err := newTestOrchestrator(t, cfg, &mockProvider{}).checkABConfirm(context.Background())
+			err := newTestOrchestrator(t, cfg, &mockProvider{}).checkABConfirm()
 			if (err != nil) != tc.refused || tc.refused && (!isPermanent(err) || codeFor("check-secureboot-loader", err) != "BOOTY-EFI-021") {
 				t.Fatalf("err = %v, want refusal %v", err, tc.refused)
 			}
@@ -334,8 +344,6 @@ func TestPointFirmwareNeedsLoaderForConfirm(t *testing.T) {
 	}
 }
 
-// An image that was made from a slot of this host must not start instead of
-// the active slot.
 // A BOOTy without installation ID wrote only the grub.cfg in EFI/BOOT here.
 func TestPointFirmwareVendorConfigOfEarlierBOOTy(t *testing.T) {
 	h := newABHost(t, abslot.HandoffConfig(abslot.MarkerPrefix+"ee"))
@@ -361,6 +369,8 @@ func TestPointFirmwareUnreadableESP(t *testing.T) {
 	}
 }
 
+// An image that was made from a slot of this host must not start instead of
+// the active slot.
 func TestRemoveImageMarkers(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -473,12 +483,14 @@ func TestInstallABConfirm(t *testing.T) {
 }
 
 func TestConfirmAddsPanicParam(t *testing.T) {
-	for _, tc := range []struct{ confirm, extra, want string }{
-		{"", "", ""},
-		{config.ABConfirmNodeReady, "", "panic=60"},
-		{config.ABConfirmNodeReady, "panic=10", "panic=10"},
+	for _, tc := range []struct{ image, confirm, extra, want string }{
+		{config.ImageModeAB, "", "", ""},
+		{config.ImageModeAB, config.ABConfirmNodeReady, "", "panic=60"},
+		{config.ImageModeAB, config.ABConfirmNodeReady, "panic=10", "panic=10"},
+		{config.ImageModeWholeDisk, config.ABConfirmNodeReady, "", ""},
 	} {
 		cfg := abSecureBootConfig(false)
+		cfg.Provision.Image.Mode = tc.image
 		cfg.Provision.AB.Confirm, cfg.Provision.ExtraKernelParams = tc.confirm, tc.extra
 		for _, mode := range []string{"", config.GRUBCmdlineAppend} {
 			cfg.Provision.GRUBCmdlineMode = mode

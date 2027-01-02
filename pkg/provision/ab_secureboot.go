@@ -74,12 +74,6 @@ func (o *Orchestrator) checkSecureBootLoader(ctx context.Context) error {
 	if err := o.checkLayoutESP(); err != nil {
 		return err
 	}
-	return o.requireSignedLoaderInImage(ctx, errNoSignedLoader)
-}
-
-// requireSignedLoaderInImage returns refusal when the image has no signed boot
-// loader.
-func (o *Orchestrator) requireSignedLoaderInImage(ctx context.Context, refusal error) error {
 	ok, err := hasSignedBootLoader(ctx, o.bestImageURL)
 	if err != nil {
 		err = classifyImageStreamError(o.bestImageURL, err)
@@ -89,7 +83,7 @@ func (o *Orchestrator) requireSignedLoaderInImage(ctx context.Context, refusal e
 		return fmt.Errorf("looking for a signed boot loader in the image before the disk wipe: %w", err)
 	}
 	if !ok {
-		return &PermanentError{Err: fmt.Errorf("image %s: %w", image.RedactURL(o.bestImageURL), refusal)}
+		return &PermanentError{Err: fmt.Errorf("image %s: %w", image.RedactURL(o.bestImageURL), errNoSignedLoader)}
 	}
 	return nil
 }
@@ -111,7 +105,7 @@ func (o *Orchestrator) checkLayoutESP() error {
 
 // checkBootLoaderImage is check-secureboot-loader.
 func (o *Orchestrator) checkBootLoaderImage(ctx context.Context) error {
-	if err := o.checkABConfirm(ctx); err != nil {
+	if err := o.checkABConfirm(); err != nil {
 		return err
 	}
 	if o.shouldPreserveABBootEntries() {

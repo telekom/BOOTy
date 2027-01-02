@@ -143,8 +143,14 @@ func (s *Service) Run(ctx context.Context) error {
 // errNotHealthy is the end of the trial.
 var errNotHealthy = errors.New("the node was not healthy in time")
 
+// errRequest is a failed request to the API server. It says nothing about the
+// Node.
+var errRequest = errors.New("read the Node")
+
 // waitHealthy returns nil when the Node was healthy for Stable without a
-// break. A period that began before the deadline may end after it.
+// break. A period that began before the deadline may end after it. Failed
+// requests are a break only when they last longer than the Lease: until then
+// the next answer shows whether the kubelet was alive.
 func (s *Service) waitHealthy(ctx context.Context, slot Slot, deadline time.Time) error {
 	var since time.Time // start of the healthy period
 	var lease leaseWatch
@@ -160,6 +166,7 @@ func (s *Service) waitHealthy(ctx context.Context, slot Slot, deadline time.Time
 			err = errors.New("the kubelet did not renew the Lease of the Node in time")
 		}
 		switch {
+		case lease.tolerates(err, since, now):
 		case err != nil:
 			since = time.Time{}
 			if err.Error() != reason {
@@ -188,6 +195,8 @@ func (s *Service) waitHealthy(ctx context.Context, slot Slot, deadline time.Time
 type leaseWatch struct {
 	value   time.Time // of the kubelet
 	renewed time.Time // when the service saw it
+	// duration is how long a renewal counts.
+	duration time.Duration
 }
 
 // renewedInTime is false when the lease expired since the last call, also when
@@ -198,7 +207,13 @@ func (l *leaseWatch) renewedInTime(h Health, now time.Time) bool {
 	if !h.Lease.Equal(l.value) {
 		l.value, l.renewed = h.Lease, now
 	}
+	l.duration = h.LeaseDuration
 	return inTime
+}
+
+// tolerates reports that err does not end the healthy period that began at since.
+func (l *leaseWatch) tolerates(err error, since, now time.Time) bool {
+	return errors.Is(err, errRequest) && !since.IsZero() && now.Sub(l.renewed) <= l.duration
 }
 
 // requestTimeout limits a request to the API server.
@@ -210,7 +225,7 @@ func (s *Service) health(ctx context.Context, slot Slot) (Health, error) {
 	h, err := s.Node.Health(ctx)
 	switch {
 	case err != nil:
-		return h, fmt.Errorf("read the Node: %w", err)
+		return h, fmt.Errorf("%w: %w", errRequest, err)
 	case h.BootID != slot.BootID:
 		return h, errors.New("the kubelet did not report this boot yet")
 	case !h.Ready:

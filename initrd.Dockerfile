@@ -663,7 +663,6 @@ COPY --from=dev /go/src/github.com/telekom/BOOTy/init .
 RUN ln -sf ../init bin/booty
 RUN mkdir -p usr/lib/booty
 COPY --from=dev /go/src/github.com/telekom/BOOTy/esp-sync usr/lib/booty/booty-esp-sync
-COPY --from=dev /go/src/github.com/telekom/BOOTy/ab-confirm usr/lib/booty/booty-ab-confirm
 COPY --from=mok-enroll /out/mok-enroll.efi usr/lib/booty/mok-enroll.efi
 
 # Minimal networking tools (DHCP mode — no FRR, no BGP)

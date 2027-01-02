@@ -117,8 +117,8 @@ func installABLoaderConfig(esp string, loader *abLoader, signed bool) error {
 // abLoader is what selects the slot on the ESP of an installed host.
 type abLoader struct {
 	// configs are the grub.cfg files of BOOTy by their path on the ESP, and the
-	// one of the vendor that a signed loader can read instead. Any other file is
-	// from a distribution and not used.
+	// one next to the shim and GRUB of a distribution. Any other file is from a
+	// distribution and not used.
 	configs map[string][]byte
 	// id is the id of the installation, or "" for one of an earlier BOOTy.
 	id string
@@ -220,14 +220,12 @@ func (l *abLoader) readConfigs(esp string) error {
 var distributionConfig = regexp.MustCompile(`^search\.fs_uuid ([0-9a-fA-F-]+) root[\w,./ -]*\n` +
 	`set prefix=\(\$root\)'?/boot/grub'?\nconfigfile \$prefix/grub\.cfg\n*$`)
 
-// readVendorConfig reads the grub.cfg of the vendor of a signed loader.
+// readVendorConfig reads the grub.cfg next to the shim and GRUB of a
+// distribution. The firmware can start these also on a host with the unsigned
+// loader, after grub-install in the installed system.
 func (l *abLoader) readVendorConfig(esp string) error {
-	signed, err := abslot.Files(filepath.Join(esp, "EFI", "BOOT"), "grub*.efi")
-	if err != nil {
-		return fmt.Errorf("signed GRUB: %w", err)
-	}
 	vendor, err := signedLoaderVendor(esp, "", runtime.GOARCH)
-	if err != nil || len(signed) == 0 || vendor == "" {
+	if err != nil || vendor == "" {
 		return err
 	}
 	path := filepath.Join("EFI", vendor, "grub.cfg")
@@ -263,11 +261,11 @@ func (o *Orchestrator) requireSelectedSlot(ctx context.Context, loader *abLoader
 			return err
 		}
 		if m := distributionConfig.FindSubmatch(loader.foreign); m == nil || uuid == "" || string(m[1]) != uuid {
-			started = "unknown"
+			started = "unknown, the distribution replaced EFI/<vendor>/grub.cfg"
 		}
 	}
 	if loader.modified() {
-		started = "unknown"
+		started = "unknown, a grub.cfg of BOOTy was changed"
 	}
 	if started == "" || started == active {
 		return nil
@@ -305,10 +303,15 @@ func (o *Orchestrator) startedSlot(ctx context.Context, loader *abLoader) (strin
 
 // readABSlot returns whether GRUB can start the slot, and whether it was
 // installed with AB_CONFIRM. A slot that cannot be read is an error: GRUB may
-// still start it.
+// still start it. It cannot start a slot without a file system, which a failed
+// upgrade leaves.
 func (o *Orchestrator) readABSlot(ctx context.Context, id, slot string) (complete, confirms bool, err error) {
 	device, err := abSlotPartitionDevice(o.targetDisk, slot)
 	if err != nil {
+		return false, false, err
+	}
+	fsType, err := o.probeTag(ctx, device, "TYPE")
+	if err != nil || fsType == "" {
 		return false, false, err
 	}
 	err = o.withReadOnlyPartition(ctx, device, func(root string) error {

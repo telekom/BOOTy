@@ -49,6 +49,15 @@ func TestCheckLoader(t *testing.T) {
 		{"distribution file, unsigned loader", func(esp, _ string) error {
 			return os.WriteFile(filepath.Join(esp, "EFI/ubuntu/grub.cfg"), []byte("x"), 0o600)
 		}, "a"},
+		// grub-install on a host with the unsigned loader: the firmware then
+		// starts the GRUB of the distribution, which reads the other file.
+		{"distribution loader and file, unsigned loader", func(esp, root string) error {
+			return errors.Join(signed("search.fs_uuid 9a3e62be-0000-4000-8000-00000000000a root hd0,gpt2\n")(esp, root),
+				os.Remove(filepath.Join(esp, "EFI/BOOT/grub"+arch)))
+		}, ""},
+		{"distribution loader, unsigned loader", func(esp, root string) error {
+			return errors.Join(signed(good)(esp, root), os.Remove(filepath.Join(esp, "EFI/BOOT/grub"+arch)))
+		}, "a"},
 		{"signed loader", signed(good), "a"},
 		{"distribution file, signed loader", signed("x"), ""},
 		{"second vendor that is not used", func(esp, root string) error {

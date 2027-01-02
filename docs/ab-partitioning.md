@@ -121,9 +121,14 @@ the old or the new ones. BOOTy does not count boots.
 The `grub.cfg` is `EFI/BOOT/grub.cfg`. When BOOTy installed the signed loader of the
 image (next section), with Secure Boot on or off, the same file is also
 `EFI/<vendor>/grub.cfg`: which of the two the signed GRUB reads depends on its
-version. A package update of shim or GRUB in the installed system can run
-`grub-install`, which overwrites `EFI/<vendor>/grub.cfg` and can overwrite the
-slot selection with it. Hold these packages.
+version.
+
+**Hold the shim and GRUB packages in the installed system of every A/B host**, also
+on one with the unsigned loader. Their update can run `grub-install`, which writes
+its own `EFI/<vendor>/grub.cfg` and a boot entry of the firmware, and the host then
+does not follow the slot selection. BOOTy finds this only when `EFI/<vendor>` has
+both shim and GRUB. See
+[Repair of a Replaced grub.cfg](#repair-of-a-replaced-grubcfg).
 
 ## Secure Boot
 
@@ -199,20 +204,20 @@ Before BOOTy changes the inactive slot, it checks the disk:
    `PARTUUID=...` and partition nodes such as `/dev/sda2`.
 4. BOOTy mounts the active slot read-only. Its `/etc/booty/ab-slot.env` must
    report the slot that `activeSlot` declares.
+5. If one of the slots was installed with `AB_CONFIRM`, `activeSlot` must be the
+   slot that the loader on the ESP starts. Otherwise `activeSlot` is old, names a
+   new slot that was never confirmed, or the host booted the medium of a finished
+   upgrade again.
+   The run then fails with `BOOTY-EFI-018`. So use `AB_CONFIRM` in every upgrade
+   after the first one: a new slot without it is never selected, and the next
+   upgrade from it is refused.
+   When `EFI/<vendor>` has a shim and GRUB, a `grub.cfg` of the distribution there
+   must be the one of `grub-install` and name the file system of `activeSlot`.
+   BOOTy then replaces it, also with Secure Boot off.
 
 If `root=` does not identify an A/B slot, for example after a virtual-media
 boot, BOOTy skips check 3 and relies on check 4. A stale `AB_ACTIVE_SLOT`
 value then cannot wipe the active root partition.
-
-5. If one of the slots was installed with `AB_CONFIRM`, `activeSlot` must be the
-   slot that the loader on the ESP starts. Otherwise `activeSlot` is old, names a new slot that
-   was never confirmed, or the host booted the medium of a finished upgrade again.
-   The run then fails with `BOOTY-EFI-018`. So use `AB_CONFIRM` in every upgrade
-   after the first one: a new slot without it is never selected, and the next
-   upgrade from it is refused.
-   With a signed boot loader, a `grub.cfg` of the distribution in
-   `EFI/<vendor>` must be the one of `grub-install` and name the file system of
-   `activeSlot`. BOOTy then replaces it, also with Secure Boot off.
 
 Then BOOTy makes the firmware boot path start the active slot: it selects this
 slot in the environment file on the ESP. If the active slot does not have its
@@ -294,27 +299,34 @@ Config validation rejects these combinations:
 Without `AB_CONFIRM`, the new slot runs until the next boot, which starts the
 active slot again. With `AB_CONFIRM=node-ready` (`provision.ab.confirm`, scheme
 `dual-root` only), BOOTy installs the service `booty-ab-confirm` into the slot. The
-`micro` flavour does not have it and refuses `AB_CONFIRM` (`BOOTY-EFI-021`). The
-`slim` flavour refuses it for a new installation from an image without a signed
-boot loader, because it has no boot loader of its own. The service
-makes the slot permanent when the Node is healthy for `AB_CONFIRM_STABLE_SECONDS`
-without a break:
+`slim` and `micro` flavours do not have it and refuse `AB_CONFIRM`
+(`BOOTY-EFI-021`). The service makes the slot permanent when the Node is healthy
+for `AB_CONFIRM_STABLE_SECONDS` without a break:
 
 - the Node is Ready and its `nodeInfo.bootID` is the running boot,
-- the kubelet keeps renewing the Lease of the Node.
+- the kubelet keeps renewing the Lease of the Node. Failed requests to the API
+  server are a break only when they last longer than the Lease (40 seconds by
+  default).
 
 The service uses `/etc/kubernetes/kubelet.conf`, so it needs no other credentials.
-It then sets `booty_slot` to its own slot. Before, it checks that a boot would
-follow this value: each `grub.cfg` that the loader can read is the one of BOOTy,
+This file must have a client certificate, not a token or an exec plugin. When the
+kubelet reaches the API server through a proxy, the service needs the same variables:
+set them in `DefaultEnvironment=` of systemd or in a drop-in of
+`booty-ab-confirm.service`. A drop-in of `kubelet.service` is not enough: a good slot
+then returns after the timeout.
+
+When the Node is healthy, the service sets `booty_slot` to its own slot. Before, it
+checks that a boot would follow this value: each `grub.cfg` that the loader can read is the one of BOOTy,
 the environment file is valid, and the running slot has its marker.
 
 If the Node is not healthy `AB_CONFIRM_TIMEOUT_SECONDS` after the start of the
 kernel, the service reboots, and the active slot starts. It does this once for
 each `AB_UPGRADE_ID`. It writes a record on `BOOTY-STATE` first, and does not
 reboot when it cannot. This also happens to a good slot when the API server is not
-reachable for the whole time. BOOTy adds `panic=60` to the kernel arguments, so a
+reachable until then. BOOTy adds `panic=60` to the kernel arguments, so a
 slot with a kernel panic also returns, unless `EXTRA_KERNEL_PARAMS` has its own
-`panic=`. A slot that hangs stays until someone resets the host. If the service
+`panic=`. A slot that hangs, or stops in emergency mode because of
+a broken `/etc/fstab`, stays until someone resets the host. If the service
 cannot find its slot, for example because the root is btrfs or an overlay, it
 reports `failed` with an empty `slot` after this time and does not reboot: the
 next boot starts the active slot. After the
@@ -339,6 +351,37 @@ set the next `AB_ACTIVE_SLOT` to the confirmed slot.
 
 The new slot does not have the kubelet identity of the active one, so the node must
 join the cluster again during the upgrade.
+
+### Repair of a Replaced grub.cfg
+
+When a package update replaced `EFI/<vendor>/grub.cfg`, the service reports `failed`
+at each boot. An upgrade is refused with `BOOTY-EFI-018` and `started "unknown, ..."`
+when this file does not start `activeSlot`. Repair it in the running system:
+
+1. Look at the running slot and at the selected one:
+
+   ```sh
+   lsblk -no PARTLABEL "$(findmnt -no SOURCE /)"
+   grep -a booty_slot= /boot/efi/EFI/BOOT/booty-ab-*.env
+   ```
+
+2. Put the file of BOOTy back. The vendor is `ubuntu` or `debian`:
+
+   ```sh
+   cp /boot/efi/EFI/BOOT/grub.cfg /boot/efi/EFI/ubuntu/grub.cfg && sync
+   ```
+
+3. If the running slot is the good one but not the selected one, select it, here
+   slot `a`. Otherwise the next boot starts the other slot:
+
+   ```sh
+   grub-editenv /boot/efi/EFI/BOOT/booty-ab-*.env set booty_slot=a && sync
+   ```
+
+4. Reboot. The service reports `confirmed`. Hold the packages.
+
+This does not help when `EFI/BOOT/grub.cfg` itself was replaced. Such a host needs a
+new installation.
 
 ## Vars File Example
 
