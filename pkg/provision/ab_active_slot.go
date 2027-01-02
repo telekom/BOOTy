@@ -4,7 +4,6 @@ package provision
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -57,6 +56,10 @@ func (o *Orchestrator) pointFirmwareToActiveSlot(ctx context.Context) error {
 		}
 		o.log.Warn("no GRUB configuration of BOOTy on the EFI system partition, leaving the firmware boot path unchanged", "partition", o.bootPartition)
 		return nil
+	}
+	if ab.Confirm != "" && loader.unusedGRUB != "" {
+		return &PermanentError{Err: fmt.Errorf("%w: %s is from the image, but the ESP has no directory of its vendor with shim and GRUB, "+
+			"so the service would not confirm the new slot; delete this file if EFI/BOOT has the loader of BOOTy (docs/ab-partitioning.md)", errNoABConfirm, loader.unusedGRUB)}
 	}
 	if err := o.requireSelectedSlot(ctx, loader); err != nil {
 		return err
@@ -130,6 +133,9 @@ type abLoader struct {
 	// foreign are the files of configs that are not from BOOTy, because an
 	// update of the distribution replaced them.
 	foreign [][]byte
+	// unusedGRUB is the signed GRUB in EFI/BOOT of an ESP without the directory
+	// of its vendor. booty-ab-confirm confirms no slot with it.
+	unusedGRUB string
 }
 
 func (l *abLoader) outdated() bool {
@@ -198,6 +204,7 @@ func (l *abLoader) readConfigs(esp string) error {
 	if err != nil {
 		return fmt.Errorf("GRUB configurations: %w", err)
 	}
+	idPath := "" // the file with l.id
 	for _, dir := range dirs {
 		path := filepath.Join(dir, "grub.cfg")
 		text, err := os.ReadFile(path) //nolint:gosec // below the read-only mounted ESP, which has no symlinks
@@ -217,9 +224,12 @@ func (l *abLoader) readConfigs(esp string) error {
 		l.configs[rel] = text
 		id := abslot.InstallationID(text)
 		if l.id != "" && id != "" && id != l.id {
-			return &PermanentError{Err: fmt.Errorf("%w: the GRUB configurations name two installations", errABSlotNotActive)}
+			return &PermanentError{Err: fmt.Errorf("%w: %s and %s on the EFI system partition are from two installations; "+
+				"keep the one of this host and delete the other one (docs/ab-partitioning.md)", errABSlotNotActive, idPath, rel)}
 		}
-		l.id = cmp.Or(l.id, id)
+		if l.id == "" && id != "" {
+			l.id, idPath = id, rel
+		}
 	}
 	return nil
 }
@@ -238,10 +248,13 @@ func (l *abLoader) readReplacedConfigs(esp string) error {
 	if err != nil {
 		return err
 	}
-	for _, dir := range []string{"BOOT", vendor} {
-		if dir == "" {
-			continue
-		}
+	dirs := []string{"BOOT"}
+	if vendor != "" {
+		dirs = append(dirs, vendor)
+	} else if l.unusedGRUB, err = signedGRUBInBoot(esp); err != nil {
+		return err
+	}
+	for _, dir := range dirs {
 		path := filepath.Join("EFI", dir, "grub.cfg")
 		text, err := os.ReadFile(filepath.Join(esp, path)) //nolint:gosec // as in readConfigs
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -253,6 +266,20 @@ func (l *abLoader) readReplacedConfigs(esp string) error {
 		}
 	}
 	return nil
+}
+
+// signedGRUBInBoot returns the path of the GRUB of a distribution in EFI/BOOT,
+// or "". The loader of BOOTy has another name.
+func signedGRUBInBoot(esp string) (string, error) {
+	_, grub, err := efiLoaderNames(runtime.GOARCH)
+	if err != nil {
+		return "", err
+	}
+	files, err := abslot.Files(filepath.Join(esp, "EFI", "BOOT"), grub)
+	if err != nil || len(files) == 0 {
+		return "", err //nolint:wrapcheck // names the directory
+	}
+	return filepath.Join("EFI", "BOOT", grub), nil
 }
 
 // requireSelectedSlot refuses an upgrade that could erase the slot in use. When
@@ -298,8 +325,9 @@ func (o *Orchestrator) requireSelectedSlot(ctx context.Context, loader *abLoader
 func (o *Orchestrator) hasABConfirm(ctx context.Context, id string) (bool, error) {
 	for _, slot := range []string{abslot.A, abslot.B} {
 		_, confirms, err := o.readABSlot(ctx, id, slot)
-		if err != nil && id == "" {
-			// A failed upgrade of an earlier BOOTy can leave such a slot.
+		if err != nil && id == "" && !errors.Is(err, errSlotFiles) {
+			// A failed upgrade of an earlier BOOTy can leave a slot that cannot be
+			// mounted. One that can be mounted may be the slot in use.
 			o.log.Warn("cannot read an A/B slot, assuming that it is without AB_CONFIRM", "slot", slot, "error", err)
 			continue
 		}
@@ -329,6 +357,9 @@ func (o *Orchestrator) startedSlot(ctx context.Context, loader *abLoader) (strin
 	return "", nil
 }
 
+// errSlotFiles is a read error in a slot that could be mounted.
+var errSlotFiles = errors.New("cannot read the files of an A/B slot")
+
 // readABSlot returns whether GRUB can start the slot, and whether it was
 // installed with AB_CONFIRM. A slot that cannot be read is an error: GRUB may
 // still start it. It cannot start a slot without a file system, which a failed
@@ -344,11 +375,11 @@ func (o *Orchestrator) readABSlot(ctx context.Context, id, slot string) (complet
 	}
 	err = o.withReadOnlyPartition(ctx, device, func(root string) error {
 		if complete, err = abslot.HasMarker(root, abslot.Marker(id, slot)); err != nil {
-			return err //nolint:wrapcheck // names the file
+			return fmt.Errorf("%w: slot %s: %w", errSlotFiles, slot, err)
 		}
 		state, err := readABSlotStateFile(root)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+			return fmt.Errorf("%w: slot %s: %w", errSlotFiles, slot, err)
 		}
 		confirms = state["BOOTY_AB_CONFIRM"] != ""
 		return nil

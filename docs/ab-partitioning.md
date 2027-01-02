@@ -215,6 +215,8 @@ Before BOOTy changes the inactive slot, it checks the disk:
    `EFI/<vendor>`, must be the one of `grub-install` and name the file system of
    `activeSlot`. BOOTy then replaces it, also with Secure Boot off.
    A complete `grub.cfg` of an earlier BOOTy is refused when a slot has `AB_CONFIRM`.
+   So do not use an earlier BOOTy on such a host any more. If one wrote its
+   `grub.cfg`, the host needs a new installation.
 
 If `root=` does not identify an A/B slot, for example after a virtual-media
 boot, BOOTy skips check 3 and relies on check 4. A stale `AB_ACTIVE_SLOT`
@@ -234,8 +236,9 @@ The new slot gets its marker as the last change before its unmount.
 If BOOTy cannot create the marker, for example because the active slot is full or
 read-only, the update stops. The target slot is unchanged.
 
-BOOTy replaces a `grub.cfg` on the ESP only when it is from an earlier BOOTy,
-empty or incomplete. FAT has no journal, so a power loss in exactly that moment
+BOOTy writes a `grub.cfg` on the ESP only when it is from an earlier BOOTy, empty
+or incomplete, when the one in `EFI/BOOT` is missing, and when `grub-install`
+replaced it (check 5). FAT has no journal, so a power loss in exactly that moment
 can damage the file.
 
 Limits:
@@ -383,8 +386,26 @@ when this file does not start `activeSlot`. Repair it in the running system:
 
 4. Reboot. The service reports `confirmed`. Hold the packages.
 
-This does not help when `EFI/BOOT/grub.cfg` itself was replaced. Such a host needs a
-new installation.
+When `EFI/BOOT/grub.cfg` itself was replaced, and the signed GRUB has the one of BOOTy in
+`EFI/<vendor>` (it contains `booty_slot`), copy that one back in step 2. Without
+such a file the host needs a new installation.
+
+### Other Repairs of the EFI System Partition
+
+- **`... are from two installations` (`BOOTY-EFI-018`):** the image was made from an
+  A/B host and brought its `grub.cfg` along. The one of this host is
+  `EFI/BOOT/grub.cfg`, which each installation writes. Delete the other file that the
+  error names.
+- **A signed GRUB in `EFI/BOOT` without the directory of its vendor
+  (`BOOTY-EFI-021`):** an installation by an earlier BOOTy left
+  `EFI/BOOT/grubx64.efi` (`grubaa64.efi`) of the image there. With the loader of BOOTy
+  nothing starts this file, but the service would not confirm a slot. Delete it only
+  if this command finds the loader of BOOTy (`BOOTAA64.EFI` on arm64); otherwise the
+  shim in `EFI/BOOT` needs it:
+
+  ```sh
+  grep -c 'set=esp --file /EFI/BOOT/grub.cfg' /boot/efi/EFI/BOOT/BOOTX64.EFI
+  ```
 
 ## Vars File Example
 

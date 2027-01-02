@@ -64,8 +64,7 @@ func (o *Orchestrator) checkABConfirm() error {
 }
 
 // abPanicParam makes a new slot that panics return to the active one. It is ""
-// outside of A/B
-// mode and when params has its own value.
+// outside of A/B mode and when params has its own value.
 func abPanicParam(cfg *config.MachineConfig, params string) string {
 	if cfg == nil || cfg.Provision.AB.Confirm == "" ||
 		!strings.EqualFold(strings.TrimSpace(cfg.Provision.Image.Mode), config.ImageModeAB) ||

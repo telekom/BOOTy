@@ -371,25 +371,73 @@ func TestPointFirmwareEarlierConfigRefusesConfirm(t *testing.T) {
 	old := abslot.HandoffConfig(abslot.MarkerPrefix + "ee")
 	for _, tc := range []struct {
 		name, grubCfg, a, unreadable string
-		refused                      bool
+		badState, refused            bool
 	}{
 		{name: "with AB_CONFIRM", grubCfg: old, a: "BOOTY_AB_CONFIRM=node-ready\n", refused: true},
 		{name: "starts nothing", grubCfg: old[:60], a: "BOOTY_AB_CONFIRM=node-ready\n"},
 		{name: "without AB_CONFIRM", grubCfg: old, a: "BOOTY_AB_CONFIRM=\n"},
 		{name: "a failed upgrade of an earlier BOOTy", grubCfg: old, unreadable: "/dev/sda2"},
+		{name: "a can be mounted, its state file cannot be read", grubCfg: old, badState: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newABHost(t, tc.grubCfg)
-			writeFile(t, filepath.Join(h.a, abslot.StateFile), tc.a)
+			if tc.badState {
+				mustMkdir(t, filepath.Join(h.a, abslot.StateFile), 0o755)
+			} else {
+				writeFile(t, filepath.Join(h.a, abslot.StateFile), tc.a)
+			}
 			h.unreadable = tc.unreadable
 			_, written, err := h.pointFirmware(t)
-			if errors.Is(err, errABSlotNotActive) != tc.refused || (err != nil) != tc.refused {
+			if errors.Is(err, errABSlotNotActive) != tc.refused || errors.Is(err, errSlotFiles) != tc.badState || (err != nil) != (tc.refused || tc.badState) {
 				t.Fatalf("err = %v, want refusal %v", err, tc.refused)
 			}
-			if tc.refused && (written["/dev/sda1"] || written["/dev/sda3"]) {
+			if err != nil && (written["/dev/sda1"] || written["/dev/sda3"]) {
 				t.Fatalf("mounted writable: %v", written)
 			}
 		})
+	}
+}
+
+// booty-ab-confirm would confirm no slot of such a host, so the upgrade stops
+// before the erase.
+func TestPointFirmwareUnusedGRUB(t *testing.T) {
+	for _, tc := range []struct {
+		name, confirm   string
+		vendor, refused bool
+	}{
+		{name: "with AB_CONFIRM", confirm: config.ABConfirmNodeReady, refused: true},
+		{name: "without AB_CONFIRM"},
+		{name: "with the directory of the vendor", confirm: config.ABConfirmNodeReady, vendor: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newABHost(t, abslot.GRUBConfig("aa"))
+			_, grub, err := efiLoaderNames(runtime.GOARCH)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.vendor {
+				writeVendorESP(t, h.esp)
+			}
+			writeFile(t, filepath.Join(h.esp, "EFI/BOOT", grub), "grub")
+			h.confirm = tc.confirm
+			_, written, err := h.pointFirmware(t)
+			if errors.Is(err, errNoABConfirm) != tc.refused || (err != nil) != tc.refused {
+				t.Fatalf("err = %v, want refusal %v", err, tc.refused)
+			}
+			if tc.refused && (!strings.Contains(err.Error(), "EFI/BOOT/"+grub) || !isPermanent(err) || written["/dev/sda1"] || written["/dev/sda3"]) {
+				t.Fatalf("err = %v, mounted writable: %v", err, written)
+			}
+		})
+	}
+}
+
+func TestPointFirmwareNamesTwoInstallations(t *testing.T) {
+	h := newABHost(t, abslot.GRUBConfig("aa"))
+	mustMkdir(t, filepath.Join(h.esp, "EFI/debian"), 0o755)
+	writeFile(t, filepath.Join(h.esp, "EFI/debian/grub.cfg"), abslot.GRUBConfig("ab"))
+	_, _, err := h.pointFirmware(t)
+	if !errors.Is(err, errABSlotNotActive) || !strings.Contains(err.Error(), "EFI/BOOT/grub.cfg and EFI/debian/grub.cfg") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

@@ -116,7 +116,7 @@ var failureCodes = []FailureCode{
 	{"BOOTY-EFI-018", ClassPermanent, AnyStep, "The boot loader starts, or may start, an A/B slot that is not AB_ACTIVE_SLOT: the value is old, the new slot was never confirmed, the medium of a finished upgrade is still inserted, or the grub.cfg files on the EFI system partition disagree. No slot was changed."},
 	{"BOOTY-EFI-019", ClassConfig, "install-ab-confirm", "Installing the service that confirms an A/B slot failed."},
 	{"BOOTY-EFI-020", ClassHardware, "mark-ab-slot", "Writing the marker of the new A/B slot failed. The firmware starts the active slot."},
-	{"BOOTY-EFI-021", ClassPermanent, AnyStep, "AB_CONFIRM is not possible: the flavor of BOOTy has no booty-ab-confirm (slim and micro), or the EFI system partition has, or would get, no boot loader configuration of BOOTy. No slot was changed."},
+	{"BOOTY-EFI-021", ClassPermanent, AnyStep, "AB_CONFIRM is not possible: the flavor of BOOTy has no booty-ab-confirm (slim and micro), the EFI system partition has, or would get, no boot loader configuration of BOOTy, or EFI/BOOT has a signed GRUB without the directory of its vendor. No slot was changed."},
 	{"BOOTY-EFI-017", ClassConfig, AnyStep, "The EFI system partition of the image is larger than AB_BOOT_SIZE_MB or the /boot/efi partition of PARTITION_LAYOUT. Found before the disk changes."},
 	{"BOOTY-EFI-003", ClassHardware, "remove-efi-entries", "Removing EFI boot entries failed."},
 	{"BOOTY-EFI-004", ClassHardware, "remove-all-efi-entries", "Removing all EFI boot entries failed."},
