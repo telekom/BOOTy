@@ -30,7 +30,6 @@ const (
 
 // ABTargets names the already-created target partitions for an A/B image copy.
 type ABTargets struct {
-	Disk                string
 	BootPartition       string
 	RootPartition       string
 	SourceRootLabel     string
@@ -115,7 +114,7 @@ func StreamAB(ctx context.Context, url string, target ABTargets, opts ...StreamO
 	if strings.TrimSpace(target.RootPartition) == "" {
 		return fmt.Errorf("a/b root partition is required")
 	}
-	slog.Info("a/b image streaming", "url", RedactURL(url), "disk", target.Disk, "root", target.RootPartition, "boot", target.BootPartition)
+	slog.Info("a/b image streaming", "url", RedactURL(url), "root", target.RootPartition, "boot", target.BootPartition)
 	return streamSelectedImagePayload(ctx, url, target, opts...)
 }
 

@@ -1274,7 +1274,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `GPG signature verified successfully (gpg)`
 - `GPG signature verified successfully (gpgv)`
-- `a/b image streaming`: `boot`, `disk`, `root`, `url`
+- `a/b image streaming`: `boot`, `root`, `url`
 - `checksum verified`: `type`
 - `converting qcow2 to raw`: `dst`, `src`
 - `copying partition`: `dst`, `sectors`, `source_partition`, `src`, `type`

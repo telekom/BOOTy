@@ -2129,7 +2129,7 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	targets := o.abStreamTargets()
 	boot := image.BootImage{}
 	targets.SeparateBoot = &boot
-	o.log.Info("Streaming image into A/B target slot", "url", image.RedactURL(bestURL), "disk", targets.Disk, "root", targets.RootPartition, "boot", targets.BootPartition)
+	o.log.Info("Streaming image into A/B target slot", "url", image.RedactURL(bestURL), "disk", o.targetDisk, "root", targets.RootPartition, "boot", targets.BootPartition)
 	if err := image.StreamAB(ctx, bestURL, targets, opts...); err != nil {
 		return classifyImageStreamError(bestURL, err)
 	}
@@ -2150,7 +2150,6 @@ func (o *Orchestrator) abStreamTargets() image.ABTargets {
 		bootPartition = ""
 	}
 	return image.ABTargets{
-		Disk:                o.targetDisk,
 		BootPartition:       bootPartition,
 		RootPartition:       o.rootPartition,
 		SourceRootLabel:     o.cfg.Provision.AB.SourceRootLabel,
