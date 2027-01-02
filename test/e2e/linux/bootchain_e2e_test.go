@@ -75,15 +75,62 @@ func TestInspectImageESP(t *testing.T) {
 	if mounts, err := os.ReadFile("/proc/mounts"); err != nil || strings.Contains(string(mounts), "booty-ramdisk") {
 		t.Fatalf("the copy is still in RAM (%v):\n%s", err, mounts)
 	}
-	// The kernel detaches the loop device when udev closes it.
+	requireDetached(t, "esp.img")
+}
+
+// requireDetached waits until no loop device has the file: the kernel detaches it
+// when udev closes it.
+func requireDetached(t *testing.T, file string) {
+	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		loops := runCmd(t, "losetup", "--list", "--output", "BACK-FILE")
-		if !strings.Contains(loops, "esp.img") {
-			break
+		if !strings.Contains(loops, file) {
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the copy is still attached:\n%s", loops)
 		}
+	}
+}
+
+// TestMountBootCopy mounts the copy of a separate /boot partition read-only and
+// leaves no mount and no loop device, also when the mount fails.
+func TestMountBootCopy(t *testing.T) {
+	requireRoot(t)
+	for _, fs := range []string{"ext2", "ext3", "ext4", "none"} {
+		t.Run(fs, func(t *testing.T) {
+			dir, mnt := t.TempDir(), t.TempDir()
+			file := filepath.Join(dir, "boot-copy-"+fs+".img")
+			if err := errors.Join(os.WriteFile(file, nil, 0o600), os.Truncate(file, 16<<20)); err != nil {
+				t.Fatal(err)
+			}
+			if fs != "none" {
+				requireTool(t, "mkfs."+fs)
+				runCmd(t, "mkfs."+fs, "-q", "-F", file)
+				runCmd(t, "mount", "-o", "loop", file, mnt)
+				err := os.WriteFile(filepath.Join(mnt, "vmlinuz"), []byte("kernel"), 0o600)
+				runCmd(t, "umount", mnt)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			unmount, err := image.MountBootCopy(t.Context(), file, mnt)
+			if (err != nil) != (fs == "none") {
+				t.Fatalf("err = %v", err)
+			}
+			if err == nil {
+				got, readErr := os.ReadFile(filepath.Join(mnt, "vmlinuz"))
+				writeErr := writable(mnt)
+				unmount()
+				if readErr != nil || string(got) != "kernel" || writeErr != nil {
+					t.Fatalf("kernel = %q, %v; %v", got, readErr, writeErr)
+				}
+			}
+			if left, err := os.ReadDir(mnt); err != nil || len(left) != 0 {
+				t.Fatalf("still mounted: %v, %v", left, err)
+			}
+			requireDetached(t, filepath.Base(file))
+		})
 	}
 }
 
