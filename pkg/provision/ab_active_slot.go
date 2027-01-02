@@ -107,6 +107,9 @@ func installABLoaderConfig(esp string, loader *abLoader, signed bool) error {
 		return installSignedLoader(esp, "", vendor, runtime.GOARCH, text)
 	}
 	for _, path := range slices.Sorted(maps.Keys(loader.configs)) {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(esp, path)), 0o755); err != nil { //nolint:gosec // FAT has no permissions
+			return fmt.Errorf("directory of %s on the EFI system partition: %w", path, err)
+		}
 		if err := replaceFile(filepath.Join(esp, path), []byte(text)); err != nil {
 			return fmt.Errorf("write %s on the EFI system partition: %w", path, err)
 		}
@@ -223,7 +226,7 @@ func (l *abLoader) readConfigs(esp string) error {
 
 // distributionConfig is the grub.cfg that grub-install of Ubuntu and Debian
 // writes on the ESP. Only with exactly these lines it is known what it starts.
-var distributionConfig = regexp.MustCompile(`^search\.fs_uuid ([0-9a-fA-F-]+) root[\w,./ -]*\n` +
+var distributionConfig = regexp.MustCompile(`^search\.fs_uuid ([0-9a-fA-F-]+) root(?: [\w,./ -]*)?\n` +
 	`set prefix=\(\$root\)'?/boot/grub'?\nconfigfile \$prefix/grub\.cfg\n*$`)
 
 // readReplacedConfigs reads the grub.cfg files that the firmware path uses also
@@ -241,14 +244,10 @@ func (l *abLoader) readReplacedConfigs(esp string) error {
 		}
 		path := filepath.Join("EFI", dir, "grub.cfg")
 		text, err := os.ReadFile(filepath.Join(esp, path)) //nolint:gosec // as in readConfigs
-		missing := errors.Is(err, fs.ErrNotExist)
-		if err != nil && !missing {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("read the GRUB configuration in EFI/%s: %w", dir, err)
 		}
-		if missing && dir == "BOOT" {
-			continue // the signed GRUB uses the one of the vendor
-		}
-		l.configs[path] = text
+		l.configs[path] = text // a missing file is written again
 		if !isGRUBHandoff(text) {
 			l.foreign = append(l.foreign, text)
 		}

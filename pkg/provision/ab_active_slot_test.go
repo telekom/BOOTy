@@ -248,6 +248,8 @@ func TestPointFirmwareReplacedConfig(t *testing.T) {
 		{name: "starts the active slot", cfg: starts(active), confirm: "node-ready"},
 		{name: "starts the other slot", cfg: starts(other), confirm: "node-ready", refused: true},
 		{name: "starts the other slot, without AB_CONFIRM", cfg: starts(other)},
+		{name: "sets another variable", cfg: strings.Replace(starts(active), " root ", " root2 ", 1), confirm: "node-ready", refused: true},
+		{name: "names no disk", cfg: strings.Replace(starts(active), " root hd0,gpt2 ", " root", 1), confirm: "node-ready"},
 		{name: "names the active slot in a comment", cfg: "# " + active + "\n" + starts(other), confirm: "node-ready", refused: true},
 		{name: "starts both", cfg: starts(active) + starts(other), confirm: "node-ready", refused: true},
 		{name: "two commands in a line", cfg: strings.Replace(starts(active), "hd0,gpt2 ", "; search.fs_uuid "+other+" root", 1), confirm: "node-ready", refused: true},
@@ -420,6 +422,21 @@ func TestBundledLoaderRemovesUnusedGRUB(t *testing.T) {
 			t.Errorf("slot %q: GRUB of the image: err = %v", slot, err)
 		}
 	}
+}
+
+// booty-ab-confirm needs the grub.cfg in EFI/BOOT, also when only the one of the
+// vendor is left.
+func TestPointFirmwareWritesMissingConfig(t *testing.T) {
+	h := newABHost(t, "")
+	writeVendorESP(t, h.esp)
+	writeFile(t, filepath.Join(h.esp, "EFI/ubuntu/grub.cfg"), abslot.GRUBConfig("aa"))
+	if err := os.RemoveAll(filepath.Join(h.esp, "EFI/BOOT")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.pointFirmware(t); err != nil {
+		t.Fatal(err)
+	}
+	requireESPFile(t, h.esp, "EFI/BOOT/grub.cfg", abslot.GRUBConfig("aa"))
 }
 
 func TestPointFirmwareUnreadableESP(t *testing.T) {
