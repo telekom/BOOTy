@@ -25,3 +25,5 @@ section: Behaviour changes in all modes
 - When some devlink settings of a NIC are stored and a later one fails, the run
   still fails, but a retry in the same boot now reboots for the stored ones. This
   applies to all NICs with `devlinkParams` (#1032).
+- When BOOTy runs again in the same boot, it reboots for settings that it stored
+  earlier in that boot, also when the NIC does not show the active value (#1032).

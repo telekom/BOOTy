@@ -363,11 +363,16 @@ changed setting must say `stored through devlink`.
    still `pending-reset`, repeat with a cold power cycle and note that.
 6. `NUM_VFS_MODE=raise`: once with SR-IOV on and once with it off. The on or off
    state must stay.
-7. Half write: cut the power right after the log line `VF settings of the
-   adapter before the change`, then provision again. Port 0 must have its new
-   values. Port 1 may have lost its values: compare it with the log line, and set
-   the old values by hand if they are gone. With `NUM_VFS_MODE=raise` the run can
-   instead stop with `stored as off`, which is right.
+7. Half write (best effort): cut the power right after the log line `VF
+   settings of the adapter before the change`. The cut can also come before the
+   first write or after the last one. So first boot without BOOTy and compare
+   the stored values of both ports with the log line (`mstconfig -d <pci> -e
+   query`, Secure Boot off). The recovery counts as tested only when some
+   values are new and some are old or lost; otherwise repeat. Then turn Secure
+   Boot on again and provision. Port 0 must have its new values. Port 1 may
+   have lost its values: compare it with the log line, and set the old values
+   by hand if they are gone. With `NUM_VFS_MODE=raise` the run can instead stop
+   with `stored as off`, which is right.
 8. Way back: turn Secure Boot off and change `maxVFs` with a profile, now through
    mstconfig. `PF_NUM_OF_VF_VALID` must be `False`, both ports must have the
    right `sriov_totalvfs`, and nothing outside the VF settings may differ from
