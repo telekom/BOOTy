@@ -207,6 +207,9 @@ func streamABRaw(ctx context.Context, src io.Reader, target ABTargets, opt Strea
 	if err != nil {
 		return err
 	}
+	if hasSeparateBoot(parts) { // the image can change after the check before the wipe
+		return ErrSeparateBoot
+	}
 
 	var ranges []abStreamRange
 	if target.BootPartition != "" {

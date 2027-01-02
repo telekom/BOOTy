@@ -711,7 +711,7 @@ no `/boot/grub`, BOOTy mounts the `/boot` entry of the image `/etc/fstab`.
 A/B mode and `PARTITION_LAYOUT` copy only the root and the EFI system partition.
 They refuse an image with a separate `/boot` partition before the wipe
 (`BOOTY-IMG-010`): an XBOOTLDR partition, as in the Ubuntu 24.04 cloud image, or a
-Linux partition with the GPT name `boot` next to another Linux partition. Put
+Linux partition with the GPT name `boot` next to another Linux or LVM partition. Put
 `/boot` on the root filesystem of the image and remove the partition. Limits:
 
 - The partition table does not show other separate `/boot` partitions, for

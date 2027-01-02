@@ -81,7 +81,7 @@ func inspectPartitions(src io.Reader) (Partitions, error) {
 }
 
 // hasSeparateBoot reports an extended boot partition (XBOOTLDR), or a Linux
-// partition with the name "boot" next to another one. The table does not show
+// partition with the name "boot" next to one that can hold the root. The table does not show
 // a /boot partition that has neither.
 func hasSeparateBoot(parts []sfdiskPartition) bool {
 	named, linux := false, 0
@@ -89,10 +89,10 @@ func hasSeparateBoot(parts []sfdiskPartition) bool {
 		if strings.EqualFold(part.Type, extendedBootGUID) || strings.EqualFold(part.Type, extendedBootMBRType) {
 			return true
 		}
-		if isLinuxFilesystemPartition(part) {
+		if isLinuxRootTypePartition(part) || isLinuxLVMPartition(part) {
 			linux++
-			named = named || strings.EqualFold(strings.TrimSpace(part.Name), "boot")
 		}
+		named = named || isLinuxFilesystemPartition(part) && strings.EqualFold(strings.TrimSpace(part.Name), "boot")
 	}
 	return named && linux > 1
 }
