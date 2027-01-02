@@ -104,10 +104,10 @@ func (o *Orchestrator) replaceABSlotUUID(ctx context.Context) error {
 }
 
 // requireGRUBConfigInSlot refuses an upgrade whose grub.cfg is not in the
-// target slot because of a symlink in the image. The ESP is mounted at
-// /boot/efi and starts the active slot; update-grub, or BOOTy, would write
-// the menu of the new slot there. It writes next to grub.cfg first, so the
-// directory counts too.
+// target slot, because of a symlink in the image or a data partition at /boot.
+// The ESP is mounted at /boot/efi and starts the active slot; update-grub, or
+// BOOTy, would write the menu of the new slot there. It writes next to
+// grub.cfg first, so the directory counts too.
 func (o *Orchestrator) requireGRUBConfigInSlot() error {
 	file, err := o.config.targetPath("/boot/grub/grub.cfg")
 	if err != nil {
@@ -126,7 +126,7 @@ func (o *Orchestrator) requireGRUBConfigInSlot() error {
 			return err
 		}
 		if !same {
-			return fmt.Errorf("a symlink of the image puts grub.cfg at %s, which is not in the target slot", path)
+			return fmt.Errorf("%s is not on the mount of the target slot: check for a symlink in the image or a dataPartitions mountpoint at /boot or /boot/grub", path)
 		}
 	}
 	return nil
