@@ -22,8 +22,8 @@ const legacyGRUBUnsafe = "\"\\$`\n\r"
 // it is an executable file in the target, like the `-x` checks of the legacy
 // provision.sh. os.Root resolves image symlinks inside the target root and
 // never against the ramdisk, and no target shell is needed for the check.
-func (c *Configurator) findUpdateGRUB() string {
-	root, err := os.OpenRoot(c.rootDir)
+func findUpdateGRUB(rootDir string) string {
+	root, err := os.OpenRoot(rootDir)
 	if err != nil {
 		return ""
 	}
@@ -60,7 +60,7 @@ func (c *Configurator) configureGRUBLegacy(ctx context.Context, cfg *config.Mach
 		return fmt.Errorf("writing grub config: %w", err)
 	}
 
-	updateGRUB := c.findUpdateGRUB()
+	updateGRUB := findUpdateGRUB(c.rootDir)
 	if updateGRUB == "" {
 		slog.Info("update-grub not found in the target, skipping like the legacy CAPRF provisioner")
 		return nil

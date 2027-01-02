@@ -127,9 +127,9 @@ func TestLegacyCompatSeparateBootPartitionGetsGRUBConfigQEMU(t *testing.T) {
 	}
 }
 
-// A/B mode copies only the root and the ESP, so the same image is refused
-// before the wipe.
-func TestLegacyCompatABRefusesSeparateBootPartitionQEMU(t *testing.T) {
+// A/B mode moves /boot into the root. When that does not fit, the same image is
+// refused before the wipe.
+func TestLegacyCompatABRefusesLargeSeparateBootPartitionQEMU(t *testing.T) {
 	requireRoot(t)
 	qemuAvailable(t)
 	requireProvisionTools(t)
@@ -144,8 +144,9 @@ func TestLegacyCompatABRefusesSeparateBootPartitionQEMU(t *testing.T) {
 	vars["IMAGE_ALLOW_INSECURE_HTTP"] = "true"
 	vars["DISK_DEVICE"] = "/dev/vda"
 	vars["IMAGE_MODE"] = "ab"
+	vars["AB_ROOT_SIZE_MB"] = "64" // as large as the /boot partition
 	vars["RESCUE_MODE"] = "reboot" // the legacy mode waits after a failure
 	output := runQEMUProvision(t, findKernel(t), buildProvisionInitramfs(t, vars), targetDisk, 6*time.Minute)
-	assertRefusedBeforeWipe(t, output, targetDisk, "the image has a separate /boot partition")
+	assertRefusedBeforeWipe(t, output, targetDisk, "too small to take in the separate /boot partition")
 	caprf.requireStatuses(t, "init", "error")
 }

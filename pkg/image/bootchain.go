@@ -8,11 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
-	"syscall"
 )
 
 // ErrQCOW2BootLoader is the refusal of InspectBootPartition for qcow2.
@@ -35,21 +32,20 @@ func InspectBootPartition(ctx context.Context, url string, inspect func(dir stri
 	return inspectBootPartition(ctx, src, inspect)
 }
 
-// ErrSeparateBoot is the refusal of an image for A/B mode or a partition layout,
-// which copy only the root and the EFI system partition of the image.
-var ErrSeparateBoot = errors.New("the image has a separate /boot partition, which A/B mode and PARTITION_LAYOUT do not copy, " +
-	"so the host would have no kernel; use an image with /boot on the root file system and without that partition")
-
 // Partitions is what the partition table of an image says before a disk wipe.
 type Partitions struct {
 	EFISize      int64 // bytes of the EFI system partition, 0 without one
 	SeparateBoot bool  // the image has a partition for /boot
+	// Boot is the space for a merge of that partition into the root, or nil when
+	// BOOTy cannot merge them.
+	Boot *BootUsage
 }
 
-// InspectPartitions reads only the partition table of the image at url. The
-// result is empty for an image without one, and for qcow2, whose partition
-// table is not at the start.
-func InspectPartitions(ctx context.Context, url string) (Partitions, error) {
+// InspectPartitions reads the partition table of the image at url, and for an
+// image with a separate /boot the start of this partition and of the root. The
+// result is empty for an image without a table, and for qcow2, whose table is not
+// at the start.
+func InspectPartitions(ctx context.Context, url, rootLabel string, rootNumber int) (Partitions, error) {
 	src, cleanup, format, err := openAndDecompress(ctx, url, nil)
 	if err != nil {
 		return Partitions{}, err
@@ -58,10 +54,10 @@ func InspectPartitions(ctx context.Context, url string) (Partitions, error) {
 	if format == FormatQCOW2 {
 		return Partitions{}, nil
 	}
-	return inspectPartitions(src)
+	return inspectPartitions(ctx, src, rootLabel, rootNumber)
 }
 
-func inspectPartitions(src io.Reader) (Partitions, error) {
+func inspectPartitions(ctx context.Context, src io.Reader, rootLabel string, rootNumber int) (Partitions, error) {
 	counter := &WriteCounter{}
 	defer startProgressTicker(counter)()
 	src = io.TeeReader(src, counter)
@@ -77,24 +73,11 @@ func inspectPartitions(src io.Reader) (Partitions, error) {
 		return Partitions{}, err
 	}
 	esp, _ := selectSourceBootPartition(parts)
-	return Partitions{EFISize: esp.Size * gptSectorSize, SeparateBoot: hasSeparateBoot(parts)}, nil
-}
-
-// hasSeparateBoot reports an extended boot partition (XBOOTLDR), or a Linux
-// partition with the name "boot" next to one that can hold the root. The table does not show
-// a /boot partition that has neither.
-func hasSeparateBoot(parts []sfdiskPartition) bool {
-	named, linux := false, 0
-	for _, part := range parts {
-		if strings.EqualFold(part.Type, extendedBootGUID) || strings.EqualFold(part.Type, extendedBootMBRType) {
-			return true
-		}
-		if isLinuxRootTypePartition(part) || isLinuxLVMPartition(part) {
-			linux++
-		}
-		named = named || isLinuxFilesystemPartition(part) && strings.EqualFold(strings.TrimSpace(part.Name), "boot")
+	result := Partitions{EFISize: esp.Size * gptSectorSize, SeparateBoot: hasSeparateBoot(parts)}
+	if result.SeparateBoot {
+		result.Boot, err = bootUsage(ctx, io.MultiReader(bytes.NewReader(prefix), src), parts, rootLabel, rootNumber)
 	}
-	return named && linux > 1
+	return result, err
 }
 
 func inspectBootPartition(ctx context.Context, src io.Reader, inspect func(dir string) error) error {
@@ -172,18 +155,5 @@ func copySparse(ctx context.Context, path string, src io.Reader, size int64) (er
 
 // mountESPCopy mounts the FAT file system in file read-only. Tests replace it.
 var mountESPCopy = func(ctx context.Context, file, dir string) (unmount func(), err error) {
-	dev, err := setupLoopDevice(ctx, file)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Mount(dev, dir, "vfat", syscall.MS_RDONLY, ""); err != nil {
-		teardownLoopDevice(ctx, dev)
-		return nil, fmt.Errorf("mounting the EFI system partition of the image: %w", err)
-	}
-	return func() {
-		if err := syscall.Unmount(dir, 0); err != nil {
-			slog.Warn("failed to unmount the EFI system partition of the image", "mountpoint", dir, "error", err)
-		}
-		teardownLoopDevice(context.WithoutCancel(ctx), dev)
-	}, nil
+	return mountImageFile(ctx, file, dir, "vfat")
 }

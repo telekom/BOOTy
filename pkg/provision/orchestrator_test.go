@@ -3456,9 +3456,6 @@ func TestABStreamTargetsPreserveExistingSkipsSharedBoot(t *testing.T) {
 	o.rootPartition = "/dev/sda3"
 
 	targets := o.abStreamTargets()
-	if targets.Disk != "/dev/sda" {
-		t.Fatalf("Disk = %q, want /dev/sda", targets.Disk)
-	}
 	if targets.RootPartition != "/dev/sda3" {
 		t.Fatalf("RootPartition = %q, want /dev/sda3", targets.RootPartition)
 	}

@@ -62,7 +62,7 @@ func TestInspectBootPartitionReportsProgress(t *testing.T) {
 		"inspect": func(r io.Reader) error {
 			return inspectBootPartition(t.Context(), r, func(string) error { return nil })
 		},
-		"size": func(r io.Reader) error { _, err := inspectPartitions(r); return err },
+		"size": func(r io.Reader) error { _, err := inspectPartitions(t.Context(), r, "", 0); return err },
 	} {
 		p := &progressCounter{}
 		watchdog.Activate(p)
@@ -113,18 +113,14 @@ func TestInspectPartitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	esp, _ := selectSourceBootPartition(parts)
-	if got, err := inspectPartitions(bytes.NewReader(raw)); err != nil || got.EFISize == 0 || got.EFISize != esp.Size*gptSectorSize || got.SeparateBoot {
+	if got, err := inspectPartitions(t.Context(), bytes.NewReader(raw), "", 0); err != nil || got.EFISize == 0 || got.EFISize != esp.Size*gptSectorSize || got.SeparateBoot {
 		t.Fatalf("inspectPartitions = %+v, %v; want %d sectors", got, err, esp.Size)
 	}
-	// The type BC13C2FF-59E6-4262-A352-B275FD6F7172 as it is on the disk.
-	writeGPTEntry(raw, 15, []byte{
-		0xff, 0xc2, 0x13, 0xbc, 0xe6, 0x59, 0x62, 0x42,
-		0xa3, 0x52, 0xb2, 0x75, 0xfd, 0x6f, 0x71, 0x72,
-	}, 5000, 5007, "")
-	if got, err := inspectPartitions(bytes.NewReader(raw)); err != nil || !got.SeparateBoot {
+	addExtendedBoot(raw)
+	if got, err := inspectPartitions(t.Context(), bytes.NewReader(raw), "", 0); err != nil || !got.SeparateBoot || got.Boot != nil {
 		t.Fatalf("image with an extended boot partition = %+v, %v", got, err)
 	}
-	// The copy refuses it as well, before it writes.
+	// The copy refuses it as well, before it writes, when the caller cannot merge.
 	target := ABTargets{BootPartition: filepath.Join(t.TempDir(), "esp"), RootPartition: filepath.Join(t.TempDir(), "root")}
 	if err := streamABRaw(context.Background(), bytes.NewReader(raw), target, StreamOpts{}); !errors.Is(err, ErrSeparateBoot) {
 		t.Fatalf("streamABRaw = %v", err)
@@ -134,7 +130,7 @@ func TestInspectPartitions(t *testing.T) {
 			t.Fatalf("%s: err = %v, want no write", path, err)
 		}
 	}
-	if got, err := inspectPartitions(bytes.NewReader(make([]byte, 4096))); err != nil || got != (Partitions{}) {
+	if got, err := inspectPartitions(t.Context(), bytes.NewReader(make([]byte, 4096)), "", 0); err != nil || got != (Partitions{}) {
 		t.Fatalf("image without partitions = %+v, %v", got, err)
 	}
 }

@@ -129,12 +129,13 @@ func (o *Orchestrator) checkImagePartitions(ctx context.Context) error {
 	if !o.isABImageMode() && d.PartitionLayout == nil && d.PartitionLayoutImagePath == "" {
 		return nil // the whole image is written
 	}
-	parts, err := inspectImagePartitions(ctx, o.bestImageURL)
+	rootLabel, rootPartition := o.sourceRoot()
+	parts, err := inspectImagePartitions(ctx, o.bestImageURL, rootLabel, rootPartition)
 	if err != nil {
 		return fmt.Errorf("reading the partition table of the image before the disk wipe: %w", classifyImageStreamError(o.bestImageURL, err))
 	}
-	if parts.SeparateBoot {
-		return &PermanentError{Err: fmt.Errorf("image %s: %w", image.RedactURL(o.bestImageURL), image.ErrSeparateBoot)}
+	if err := o.checkSeparateBoot(parts); err != nil {
+		return err
 	}
 	sizeMB := 0 // no copy, or the partition gets the rest of the disk
 	switch {
@@ -150,6 +151,14 @@ func (o *Orchestrator) checkImagePartitions(ctx context.Context) error {
 			errESPTooSmall, image.RedactURL(o.bestImageURL), parts.EFISize, have, sizeMB)}
 	}
 	return nil
+}
+
+// sourceRoot returns what selects the root partition of the image.
+func (o *Orchestrator) sourceRoot() (label string, partition int) {
+	if o.isABImageMode() {
+		return o.cfg.Provision.AB.SourceRootLabel, o.cfg.Provision.AB.SourceRootPartition
+	}
+	return o.cfg.Provision.Image.SourceRootLabel, o.cfg.Provision.Image.SourceRootPartition
 }
 
 // layoutESP returns the index of the vfat partition for /boot/efi, or -1.
@@ -204,6 +213,10 @@ func (o *Orchestrator) checkUpgradeESP(ctx context.Context) error {
 		return err
 	}
 	if err := o.requireABSecureBootUpgrade(ctx); err != nil {
+		return err
+	}
+	// stream-image checks it too, for an upgrade with Secure Boot off.
+	if err := o.checkTargetSlotSpace(); err != nil {
 		return err
 	}
 	return o.disableABTrial(ctx)

@@ -39,7 +39,6 @@ func TestStreamABCopiesBootAndInactiveRootPartitions(t *testing.T) {
 	url := serveFile(t, source.path)
 
 	if err := image.StreamAB(context.Background(), url, image.ABTargets{
-		Disk:          target.path,
 		BootPartition: target.partitions[0],
 		RootPartition: target.partitions[2],
 	}); err != nil {
@@ -66,7 +65,6 @@ func TestStreamABWithoutESPPreservesBootPartition(t *testing.T) {
 	})
 
 	if err := image.StreamAB(context.Background(), serveFile(t, source.path), image.ABTargets{
-		Disk:          target.path,
 		BootPartition: target.partitions[0],
 		RootPartition: target.partitions[1],
 	}); err != nil {
@@ -95,7 +93,6 @@ func TestStreamABRawRootFallbackAndChecksumMismatch(t *testing.T) {
 	})
 
 	if err := image.StreamAB(context.Background(), serveFile(t, sourcePath), image.ABTargets{
-		Disk:          target.path,
 		BootPartition: target.partitions[0],
 		RootPartition: target.partitions[1],
 	}, image.StreamOpts{Checksum: hex.EncodeToString(sourceSum[:]), ChecksumType: "sha256"}); err != nil {
@@ -143,7 +140,6 @@ func TestStreamABQCOW2RootFallback(t *testing.T) {
 	})
 
 	if err := image.StreamAB(context.Background(), serveFile(t, sourceQCOW2), image.ABTargets{
-		Disk:          target.path,
 		BootPartition: target.partitions[0],
 		RootPartition: target.partitions[1],
 	}, image.StreamOpts{
@@ -174,7 +170,6 @@ func TestStreamABRejectsQCOW2WithBackingFile(t *testing.T) {
 	})
 
 	err := image.StreamAB(context.Background(), serveFile(t, sourceQCOW2), image.ABTargets{
-		Disk:          target.path,
 		BootPartition: target.partitions[0],
 		RootPartition: target.partitions[1],
 	}, image.StreamOpts{})
@@ -209,7 +204,6 @@ func TestStreamABRejectsQCOW2WithExternalDataFile(t *testing.T) {
 	})
 
 	err := image.StreamAB(context.Background(), serveFile(t, sourceQCOW2), image.ABTargets{
-		Disk:          target.path,
 		BootPartition: target.partitions[0],
 		RootPartition: target.partitions[1],
 	}, image.StreamOpts{})

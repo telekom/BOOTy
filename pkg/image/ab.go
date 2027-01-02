@@ -5,6 +5,7 @@ package image
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"hash"
@@ -29,11 +30,13 @@ const (
 
 // ABTargets names the already-created target partitions for an A/B image copy.
 type ABTargets struct {
-	Disk                string
 	BootPartition       string
 	RootPartition       string
 	SourceRootLabel     string
 	SourceRootPartition int
+	// SeparateBoot gets the separate /boot partition of the image, which the
+	// caller must merge into the root. Without it such an image is refused.
+	SeparateBoot *BootImage
 }
 
 // RootTarget names an already-created target root partition for custom layouts.
@@ -44,6 +47,7 @@ type RootTarget struct {
 	BootPartition       string
 	SourceRootLabel     string
 	SourceRootPartition int
+	SeparateBoot        *BootImage // as in ABTargets
 }
 
 type abDirtyTargetsError struct {
@@ -110,7 +114,7 @@ func StreamAB(ctx context.Context, url string, target ABTargets, opts ...StreamO
 	if strings.TrimSpace(target.RootPartition) == "" {
 		return fmt.Errorf("a/b root partition is required")
 	}
-	slog.Info("a/b image streaming", "url", RedactURL(url), "disk", target.Disk, "root", target.RootPartition, "boot", target.BootPartition)
+	slog.Info("a/b image streaming", "url", RedactURL(url), "root", target.RootPartition, "boot", target.BootPartition)
 	return streamSelectedImagePayload(ctx, url, target, opts...)
 }
 
@@ -128,6 +132,7 @@ func StreamRoot(ctx context.Context, url string, target RootTarget, opts ...Stre
 		BootPartition:       target.BootPartition,
 		SourceRootLabel:     target.SourceRootLabel,
 		SourceRootPartition: target.SourceRootPartition,
+		SeparateBoot:        target.SeparateBoot,
 	}, opts...)
 }
 
@@ -207,11 +212,18 @@ func streamABRaw(ctx context.Context, src io.Reader, target ABTargets, opt Strea
 	if err != nil {
 		return err
 	}
-	if hasSeparateBoot(parts) { // the image can change after the check before the wipe
-		return ErrSeparateBoot
-	}
-
 	var ranges []abStreamRange
+	bootHash := sha256.New()
+	if hasSeparateBoot(parts) { // the image can change after the check before the wipe
+		part, ok := separateBootPartition(parts)
+		if !ok || target.SeparateBoot == nil {
+			return ErrSeparateBoot
+		}
+		*target.SeparateBoot = BootImage{Start: part.Start * gptSectorSize, Size: part.Size * gptSectorSize}
+		ranges = append(ranges, abStreamRange{
+			name: "/boot", start: target.SeparateBoot.Start, size: target.SeparateBoot.Size, hash: bootHash,
+		})
+	}
 	if target.BootPartition != "" {
 		if boot, ok := selectSourceBootPartition(parts); ok {
 			ranges = append(ranges, abStreamRange{
@@ -244,6 +256,9 @@ func streamABRaw(ctx context.Context, src io.Reader, target ABTargets, opt Strea
 	}
 	if err := verifyChecksum(checksum, opt); err != nil {
 		return dirtyABTargetsError(err, abRangeTargets(ranges)...)
+	}
+	if target.SeparateBoot != nil {
+		bootHash.Sum(target.SeparateBoot.SHA256[:0])
 	}
 	return nil
 }

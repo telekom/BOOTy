@@ -131,8 +131,12 @@ type Orchestrator struct {
 	// signedLoaderRequired is set by check-secureboot-loader for a new A/B or
 	// PARTITION_LAYOUT installation that must boot with Secure Boot on.
 	signedLoaderRequired bool
-	imageDigest          string           // OCI manifest digest that verify-image resolved
-	report               *ProvisionReport // built by write-provision-report
+
+	// bootMergeSpace is set by check-secureboot-loader for an image with a
+	// separate /boot: the bytes that the new root needs to take it in.
+	bootMergeSpace int64
+	imageDigest    string           // OCI manifest digest that verify-image resolved
+	report         *ProvisionReport // built by write-provision-report
 	// reportWritten is true when a resumed run finds write-provision-report
 	// done: the step then rebuilds the report but keeps the file, which
 	// copy-machine-files or a machine command may have replaced.
@@ -2058,6 +2062,10 @@ func (o *Orchestrator) streamPartitionLayoutRootImage(ctx context.Context, bestU
 		SourceRootLabel:     o.cfg.Provision.Image.SourceRootLabel,
 		SourceRootPartition: o.cfg.Provision.Image.SourceRootPartition,
 	}
+	boot := image.BootImage{}
+	if o.cfg.Provision.Disk.PartitionLayoutImagePath == "" {
+		target.SeparateBoot = &boot
+	}
 	if o.signedLoaderRequired {
 		target.BootPartition = o.bootPartition
 	}
@@ -2065,7 +2073,7 @@ func (o *Orchestrator) streamPartitionLayoutRootImage(ctx context.Context, bestU
 	if err := streamRootImageFn(ctx, bestURL, target, opts...); err != nil {
 		return classifyImageStreamError(bestURL, err)
 	}
-	return nil
+	return o.mergeSeparateBoot(ctx, bestURL, boot)
 }
 
 func classifyImageStreamError(imageURL string, err error) error {
@@ -2076,7 +2084,7 @@ func classifyImageStreamError(imageURL string, err error) error {
 		msg: fmt.Sprintf("streaming %s: %s", image.RedactURL(imageURL), image.RedactSourceError(err, imageURL)),
 		err: err,
 	}
-	if errors.Is(err, image.ErrSeparateBoot) || errors.Is(err, image.ErrStagingForbidden) || errors.Is(err, image.ErrStagingFull) || errors.Is(err, image.ErrRedirectRefused) || strings.Contains(strings.ToLower(err.Error()), "checksum mismatch") {
+	if errors.Is(err, image.ErrSeparateBoot) || errors.Is(err, image.ErrSourceRoot) || errors.Is(err, image.ErrStagingForbidden) || errors.Is(err, image.ErrStagingFull) || errors.Is(err, image.ErrRedirectRefused) || strings.Contains(strings.ToLower(err.Error()), "checksum mismatch") {
 		return &PermanentError{Err: wrapped}
 	}
 	return wrapped
@@ -2105,6 +2113,9 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	if err := o.validateABPreserveExistingLayout(ctx); err != nil {
 		return err
 	}
+	if err := o.checkTargetSlotSpace(); err != nil {
+		return err
+	}
 	if err := o.checkABNodeIdentity(ctx); err != nil {
 		return err
 	}
@@ -2123,14 +2134,19 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	}
 
 	targets := o.abStreamTargets()
-	o.log.Info("Streaming image into A/B target slot", "url", image.RedactURL(bestURL), "disk", targets.Disk, "root", targets.RootPartition, "boot", targets.BootPartition)
+	boot := image.BootImage{}
+	targets.SeparateBoot = &boot
+	o.log.Info("Streaming image into A/B target slot", "url", image.RedactURL(bestURL), "disk", o.targetDisk, "root", targets.RootPartition, "boot", targets.BootPartition)
 	if err := image.StreamAB(ctx, bestURL, targets, opts...); err != nil {
 		return classifyImageStreamError(bestURL, err)
 	}
 	if err := o.separateABSlotUUID(ctx, activeUUID); err != nil {
 		return err
 	}
-	return o.removeImageMarkers(ctx)
+	if err := o.removeImageMarkers(ctx); err != nil {
+		return err
+	}
+	return o.mergeSeparateBoot(ctx, bestURL, boot)
 }
 
 func (o *Orchestrator) abStreamTargets() image.ABTargets {
@@ -2141,7 +2157,6 @@ func (o *Orchestrator) abStreamTargets() image.ABTargets {
 		bootPartition = ""
 	}
 	return image.ABTargets{
-		Disk:                o.targetDisk,
 		BootPartition:       bootPartition,
 		RootPartition:       o.rootPartition,
 		SourceRootLabel:     o.cfg.Provision.AB.SourceRootLabel,
