@@ -226,7 +226,7 @@ func TestCheckSecureBootLoaderInContainer(t *testing.T) {
 	}
 }
 
-func TestCheckESPSize(t *testing.T) {
+func TestCheckImagePartitions(t *testing.T) {
 	ab := func(preserve bool) *config.MachineConfig {
 		cfg := abSecureBootConfig(preserve)
 		cfg.Provision.AB.BootSizeMB = 64
@@ -237,37 +237,46 @@ func TestCheckESPSize(t *testing.T) {
 		cfg.Provision.Disk.PartitionLayout.Partitions[0].SizeMB = sizeMB
 		return cfg
 	}
+	imageLayout := &config.MachineConfig{}
+	imageLayout.Provision.Disk.PartitionLayoutImagePath = "/layout.json"
 	for _, tc := range []struct {
-		name                 string
-		cfg                  *config.MachineConfig
-		secureBoot           bool
-		espMB                int64
-		wantProbe, wantError bool
+		name         string
+		cfg          *config.MachineConfig
+		secureBoot   bool
+		espMB        int64
+		separateBoot bool
+		wantProbe    bool
+		wantCode     string
 	}{
 		{name: "A/B fits", cfg: ab(false), espMB: 64, wantProbe: true},
-		{name: "A/B too small", cfg: ab(false), espMB: 65, wantProbe: true, wantError: true},
-		{name: "A/B upgrade", cfg: ab(true), espMB: 65},
-		{name: "layout too small", cfg: layout(64), secureBoot: true, espMB: 65, wantProbe: true, wantError: true},
+		{name: "A/B too small", cfg: ab(false), espMB: 65, wantProbe: true, wantCode: "BOOTY-EFI-017"},
+		{name: "A/B upgrade keeps the ESP", cfg: ab(true), espMB: 65, wantProbe: true},
+		{name: "layout too small", cfg: layout(64), secureBoot: true, espMB: 65, wantProbe: true, wantCode: "BOOTY-EFI-017"},
 		{name: "layout fits", cfg: layout(64), secureBoot: true, espMB: 64, wantProbe: true},
-		{name: "layout with the rest of the disk", cfg: layout(0), secureBoot: true, espMB: 65},
-		{name: "layout without copy", cfg: layout(64), espMB: 65},
+		{name: "layout with the rest of the disk", cfg: layout(0), secureBoot: true, espMB: 65, wantProbe: true},
+		{name: "layout without copy", cfg: layout(64), espMB: 65, wantProbe: true},
+		{name: "separate /boot, A/B", cfg: ab(false), separateBoot: true, wantProbe: true, wantCode: "BOOTY-IMG-010"},
+		{name: "separate /boot, A/B upgrade", cfg: ab(true), separateBoot: true, wantProbe: true, wantCode: "BOOTY-IMG-010"},
+		{name: "separate /boot, layout", cfg: layout(64), separateBoot: true, wantProbe: true, wantCode: "BOOTY-IMG-010"},
+		{name: "separate /boot, layout of the image", cfg: imageLayout, separateBoot: true, wantProbe: true, wantCode: "BOOTY-IMG-010"},
+		{name: "separate /boot, whole disk", cfg: &config.MachineConfig{}, separateBoot: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withSecureBoot(t, tc.secureBoot)
 			probed := false
-			oldSize, oldLoader := efiPartitionSize, hasSignedBootLoader
-			efiPartitionSize = func(context.Context, string) (int64, error) {
+			oldInspect, oldLoader := inspectImagePartitions, hasSignedBootLoader
+			inspectImagePartitions = func(context.Context, string) (image.Partitions, error) {
 				probed = true
-				return tc.espMB << 20, nil
+				return image.Partitions{EFISize: tc.espMB << 20, SeparateBoot: tc.separateBoot}, nil
 			}
 			hasSignedBootLoader = func(context.Context, string) (bool, error) { return true, nil }
-			t.Cleanup(func() { efiPartitionSize, hasSignedBootLoader = oldSize, oldLoader })
+			t.Cleanup(func() { inspectImagePartitions, hasSignedBootLoader = oldInspect, oldLoader })
 			err := newTestOrchestrator(t, tc.cfg, &mockProvider{}).checkBootLoaderImage(context.Background())
-			if (err != nil) != tc.wantError || probed != tc.wantProbe {
+			if (err != nil) != (tc.wantCode != "") || probed != tc.wantProbe {
 				t.Fatalf("err = %v, probed = %v", err, probed)
 			}
-			if tc.wantError && (!isPermanent(err) || codeFor("check-secureboot-loader", err) != "BOOTY-EFI-017") {
-				t.Fatalf("err = %v, want a permanent BOOTY-EFI-017", err)
+			if tc.wantCode != "" && (!isPermanent(err) || codeFor("check-secureboot-loader", err) != tc.wantCode) {
+				t.Fatalf("err = %v, want a permanent %s", err, tc.wantCode)
 			}
 		})
 	}

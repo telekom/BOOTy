@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -34,38 +35,66 @@ func InspectBootPartition(ctx context.Context, url string, inspect func(dir stri
 	return inspectBootPartition(ctx, src, inspect)
 }
 
-// EFIPartitionSize returns the size in bytes of the EFI system partition of
-// the image at url. It is 0 for an image without one, and for qcow2, whose
-// partition table is not at the start. It reads only the partition table.
-func EFIPartitionSize(ctx context.Context, url string) (int64, error) {
+// ErrSeparateBoot is the refusal of an image for A/B mode or a partition layout,
+// which copy only the root and the EFI system partition of the image.
+var ErrSeparateBoot = errors.New("the image has a separate /boot partition, which A/B mode and PARTITION_LAYOUT do not copy, " +
+	"so the host would have no kernel; use an image with /boot on the root file system and without that partition")
+
+// Partitions is what the partition table of an image says before a disk wipe.
+type Partitions struct {
+	EFISize      int64 // bytes of the EFI system partition, 0 without one
+	SeparateBoot bool  // the image has a partition for /boot
+}
+
+// InspectPartitions reads only the partition table of the image at url. The
+// result is empty for an image without one, and for qcow2, whose partition
+// table is not at the start.
+func InspectPartitions(ctx context.Context, url string) (Partitions, error) {
 	src, cleanup, format, err := openAndDecompress(ctx, url, nil)
 	if err != nil {
-		return 0, err
+		return Partitions{}, err
 	}
 	defer cleanup()
 	if format == FormatQCOW2 {
-		return 0, nil
+		return Partitions{}, nil
 	}
-	return efiPartitionSize(src)
+	return inspectPartitions(src)
 }
 
-func efiPartitionSize(src io.Reader) (int64, error) {
+func inspectPartitions(src io.Reader) (Partitions, error) {
 	counter := &WriteCounter{}
 	defer startProgressTicker(counter)()
 	src = io.TeeReader(src, counter)
 	prefix, err := readStreamPrefix(src, streamABPrefixBytes)
 	if err != nil {
-		return 0, err
+		return Partitions{}, err
 	}
 	parts, err := parseStreamPartitions(prefix)
 	if errors.Is(err, errNoPartitionTable) {
-		return 0, nil
+		return Partitions{}, nil
 	}
 	if err != nil {
-		return 0, err
+		return Partitions{}, err
 	}
 	esp, _ := selectSourceBootPartition(parts)
-	return esp.Size * gptSectorSize, nil
+	return Partitions{EFISize: esp.Size * gptSectorSize, SeparateBoot: hasSeparateBoot(parts)}, nil
+}
+
+// hasSeparateBoot reports an extended boot partition (XBOOTLDR), or a Linux
+// partition with the name "boot" next to another one. The table does not show
+// a /boot partition that has neither.
+func hasSeparateBoot(parts []sfdiskPartition) bool {
+	named, linux := false, 0
+	for _, part := range parts {
+		if strings.EqualFold(part.Type, extendedBootGUID) || strings.EqualFold(part.Type, extendedBootMBRType) {
+			return true
+		}
+		if isLinuxFilesystemPartition(part) {
+			linux++
+			named = named || strings.EqualFold(strings.TrimSpace(part.Name), "boot")
+		}
+	}
+	return named && linux > 1
 }
 
 func inspectBootPartition(ctx context.Context, src io.Reader, inspect func(dir string) error) error {

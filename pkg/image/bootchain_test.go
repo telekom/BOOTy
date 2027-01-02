@@ -61,7 +61,7 @@ func TestInspectBootPartitionReportsProgress(t *testing.T) {
 		"inspect": func(r io.Reader) error {
 			return inspectBootPartition(t.Context(), r, func(string) error { return nil })
 		},
-		"size": func(r io.Reader) error { _, err := efiPartitionSize(r); return err },
+		"size": func(r io.Reader) error { _, err := inspectPartitions(r); return err },
 	} {
 		p := &progressCounter{}
 		watchdog.Activate(p)
@@ -105,17 +105,45 @@ func TestInspectBootPartition(t *testing.T) {
 	}
 }
 
-func TestEFIPartitionSize(t *testing.T) {
+func TestInspectPartitions(t *testing.T) {
 	raw := testGPTImage(t)
 	parts, err := parseGPTPartitions(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	esp, _ := selectSourceBootPartition(parts)
-	if got, err := efiPartitionSize(bytes.NewReader(raw)); err != nil || got == 0 || got != esp.Size*gptSectorSize {
-		t.Fatalf("efiPartitionSize = %d, %v; want %d sectors", got, err, esp.Size)
+	if got, err := inspectPartitions(bytes.NewReader(raw)); err != nil || got.EFISize == 0 || got.EFISize != esp.Size*gptSectorSize || got.SeparateBoot {
+		t.Fatalf("inspectPartitions = %+v, %v; want %d sectors", got, err, esp.Size)
 	}
-	if got, err := efiPartitionSize(bytes.NewReader(make([]byte, 4096))); err != nil || got != 0 {
-		t.Fatalf("image without partitions = %d, %v", got, err)
+	// The type BC13C2FF-59E6-4262-A352-B275FD6F7172 as it is on the disk.
+	writeGPTEntry(raw, 15, []byte{
+		0xff, 0xc2, 0x13, 0xbc, 0xe6, 0x59, 0x62, 0x42,
+		0xa3, 0x52, 0xb2, 0x75, 0xfd, 0x6f, 0x71, 0x72,
+	}, 5000, 5007, "")
+	if got, err := inspectPartitions(bytes.NewReader(raw)); err != nil || !got.SeparateBoot {
+		t.Fatalf("image with an extended boot partition = %+v, %v", got, err)
+	}
+	if got, err := inspectPartitions(bytes.NewReader(make([]byte, 4096))); err != nil || got != (Partitions{}) {
+		t.Fatalf("image without partitions = %+v, %v", got, err)
+	}
+}
+
+func TestHasSeparateBoot(t *testing.T) {
+	esp := sfdiskPartition{Type: efiSystemPartitionGUID, Name: "boot"}
+	boot := sfdiskPartition{Type: linuxFilesystemGUID, Name: "Boot"}
+	root := sfdiskPartition{Type: linuxFilesystemGUID, Name: "root"}
+	for _, tc := range []struct {
+		name  string
+		parts []sfdiskPartition
+		want  bool
+	}{
+		{"root and ESP named boot", []sfdiskPartition{esp, root}, false},
+		{"Linux partition named boot", []sfdiskPartition{esp, boot, root}, true},
+		{"the only Linux partition has the name boot", []sfdiskPartition{esp, boot}, false},
+		{"MBR type", []sfdiskPartition{{Type: linuxFilesystemMBRType}, {Type: extendedBootMBRType}}, true},
+	} {
+		if got := hasSeparateBoot(tc.parts); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
+		}
 	}
 }

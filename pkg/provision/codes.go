@@ -74,6 +74,7 @@ var failureCodes = []FailureCode{
 	{"BOOTY-IMG-007", ClassPermanent, AnyStep, "The staged image does not fit in the staging tmpfs; use a raw or compressed raw image or IMAGE_STREAM."},
 	{"BOOTY-IMG-008", ClassTransient, "verify-image", "Fetching the cosign signature failed with a network or registry error (timeout, 5xx, connection error)."},
 	{"BOOTY-IMG-009", ClassConfig, AnyStep, "The image of an A/B upgrade has the file system UUID of the active slot, and BOOTy cannot change it: XFS, btrfs, or tune2fs refused. BOOTy clears the target slot; the active slot still boots. Give the image its own UUID."},
+	{"BOOTY-IMG-010", ClassConfig, AnyStep, "The image for A/B mode or PARTITION_LAYOUT has a separate /boot partition. BOOTy copies only the root and the EFI system partition, so the host would have no kernel. Found before the disk changes, for a qcow2 image only before the copy. Use an image with /boot on the root file system and without that partition."},
 
 	{"BOOTY-DSK-001", ClassEnvironment, "release-stale-mounts", "Stale target mounts could not be released."},
 	{"BOOTY-DSK-002", ClassHardware, "disable-lvm", "Disabling LVM failed."},
@@ -195,6 +196,7 @@ var sentinelCodes = []struct {
 	{ErrEFIVarsUnavailable, codeEFIVars},
 	{errNoSignedLoader, codeNoSignedLoader},
 	{errSameSlotUUID, "BOOTY-IMG-009"},
+	{image.ErrSeparateBoot, "BOOTY-IMG-010"},
 	{errESPTooSmall, "BOOTY-EFI-017"},
 	{image.ErrQCOW2BootLoader, codeNoSignedLoader},
 	{ErrVerifyRebootUnsupported, codeVerifyReboot},

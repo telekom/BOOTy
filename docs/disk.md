@@ -705,8 +705,19 @@ Without an EFI system partition, BOOTy logs a warning and skips the mount.
 For mirrored whole-disk images, BOOTy reads the image `/etc/fstab`, identifies
 the separate `/boot` partition (or the GPT XBOOTLDR partition), mirrors it as
 `/dev/md1`, and mounts that array before GRUB and initramfs updates. Ambiguous
-extra Linux partitions are rejected. Non-mirrored images keep `/boot` on the
-root filesystem unless a declarative partition layout supplies the mount.
+extra Linux partitions are rejected. For other whole-disk images whose root has
+no `/boot/grub`, BOOTy mounts the `/boot` entry of the image `/etc/fstab`.
+
+A/B mode and `PARTITION_LAYOUT` copy only the root and the EFI system partition.
+They refuse an image with a separate `/boot` partition before the wipe
+(`BOOTY-IMG-010`): an XBOOTLDR partition, as in the Ubuntu 24.04 cloud image, or a
+Linux partition with the GPT name `boot` next to another Linux partition. Put
+`/boot` on the root filesystem of the image and remove the partition. Limits:
+
+- The partition table does not show other separate `/boot` partitions, for
+  example in an MBR image with two Linux partitions. BOOTy does not refuse them.
+- BOOTy cannot read the partition table of a qcow2 image before the wipe. It
+  refuses such an image only before it copies the root.
 
 ## Filesystem Check, Partition Growth and Resize
 
