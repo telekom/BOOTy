@@ -153,6 +153,11 @@ func guestDevlinkFirst(t *testing.T) {
 	}
 	t.Logf("devlink wrote %v, mstconfig ran %d times", n.sets, len(cmd.calls))
 
+	// The tool itself must run: under lockdown any failure of it looks blocked.
+	if out, err := exec.Command("mstconfig", "--version").CombinedOutput(); err != nil {
+		t.Fatalf("mstconfig --version: %v\n%s", err, out)
+	}
+
 	// A setting that only mstconfig has. The tool fails here anyway, because the
 	// NIC does not exist; guestPCIAccess shows what the lockdown refuses. Nothing
 	// is stored.
