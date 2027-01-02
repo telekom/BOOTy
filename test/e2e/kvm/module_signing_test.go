@@ -82,6 +82,7 @@ type modSignVM struct {
 	t                                     *testing.T
 	dir, code, vars, disk, kernel, initrd string
 	boots                                 int
+	files                                 map[string]string // for isoArgs, by path below /
 }
 
 // requireModSignHost returns MIRROR_OS_IMAGE after checking the assets and

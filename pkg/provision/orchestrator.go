@@ -2058,6 +2058,10 @@ func (o *Orchestrator) streamPartitionLayoutRootImage(ctx context.Context, bestU
 		SourceRootLabel:     o.cfg.Provision.Image.SourceRootLabel,
 		SourceRootPartition: o.cfg.Provision.Image.SourceRootPartition,
 	}
+	boot := image.BootImage{}
+	if o.cfg.Provision.Disk.PartitionLayoutImagePath == "" {
+		target.SeparateBoot = &boot
+	}
 	if o.signedLoaderRequired {
 		target.BootPartition = o.bootPartition
 	}
@@ -2065,7 +2069,7 @@ func (o *Orchestrator) streamPartitionLayoutRootImage(ctx context.Context, bestU
 	if err := streamRootImageFn(ctx, bestURL, target, opts...); err != nil {
 		return classifyImageStreamError(bestURL, err)
 	}
-	return nil
+	return o.mergeSeparateBoot(ctx, bestURL, boot)
 }
 
 func classifyImageStreamError(imageURL string, err error) error {
@@ -2123,6 +2127,8 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	}
 
 	targets := o.abStreamTargets()
+	boot := image.BootImage{}
+	targets.SeparateBoot = &boot
 	o.log.Info("Streaming image into A/B target slot", "url", image.RedactURL(bestURL), "disk", targets.Disk, "root", targets.RootPartition, "boot", targets.BootPartition)
 	if err := image.StreamAB(ctx, bestURL, targets, opts...); err != nil {
 		return classifyImageStreamError(bestURL, err)
@@ -2130,7 +2136,10 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	if err := o.separateABSlotUUID(ctx, activeUUID); err != nil {
 		return err
 	}
-	return o.removeImageMarkers(ctx)
+	if err := o.removeImageMarkers(ctx); err != nil {
+		return err
+	}
+	return o.mergeSeparateBoot(ctx, bestURL, boot)
 }
 
 func (o *Orchestrator) abStreamTargets() image.ABTargets {

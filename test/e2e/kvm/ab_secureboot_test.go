@@ -175,7 +175,7 @@ func (m *modSignVM) isoArgs(gzImage string, vars map[string]string) []string {
 	initrd, iso := filepath.Join(work, "initrd.img"), filepath.Join(work, "booty.iso")
 	run(t, "extract the ramdisk", "xorriso", "-osirrox", "on", "-indev", bootyISO(t), "-extract", "/boot/initrd.img", initrd)
 	run(t, "repack the ISO", "xorriso", "-indev", bootyISO(t), "-outdev", iso, "-boot_image", "any", "replay",
-		"-map", flavorInitramfsWithVars(t, initrd, all, nil), "/boot/initrd.img")
+		"-map", flavorInitramfsWithVars(t, initrd, all, m.files), "/boot/initrd.img")
 	return m.args(append([]string{"-m", "4096", "-net", "nic,model=virtio", "-net", "user"}, isoCDArgs(iso)...)...)
 }
 

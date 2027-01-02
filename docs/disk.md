@@ -713,16 +713,36 @@ the separate `/boot` partition (or the GPT XBOOTLDR partition), mirrors it as
 extra Linux partitions are rejected. For other whole-disk images whose root has
 no `/boot/grub`, BOOTy mounts the `/boot` entry of the image `/etc/fstab`.
 
-A/B mode and `PARTITION_LAYOUT` copy only the root and the EFI system partition.
-They refuse an image with a separate `/boot` partition before the wipe
-(`BOOTY-IMG-010`): an XBOOTLDR partition, as in the Ubuntu 24.04 cloud image, or a
-Linux partition with the GPT name `boot` next to another Linux or LVM partition. Put
-`/boot` on the root filesystem of the image and remove the partition. Limits:
+A/B mode and `PARTITION_LAYOUT` have no separate `/boot`. When the image has one,
+`stream-image` copies its files into `/boot` of the new root. This applies to an
+XBOOTLDR partition, as in the Ubuntu 24.04 cloud image, and to a Linux partition with
+the GPT name `boot` next to another Linux or LVM partition. It replaces files that the
+root of the image has below the mountpoint `/boot`.
+
+BOOTy reads the image a second time for this, because `/boot` can come before the root
+in the image:
+
+- **Image source:** it must give the same image twice. BOOTy compares the SHA-256 of the
+  partition with the one of the first read, also without `IMAGE_CHECKSUM`. When the
+  server returns another image, the step fails and the retry writes the root again. A
+  signed URL must stay valid until the end of the second read. Sources that can be read
+  only once are not supported; the check before the wipe already reads the image.
+- **Space:** the new root holds a temporary copy of the partition and then its files.
+  BOOTy checks this before the wipe (`BOOTY-IMG-011`), except for a root that gets the
+  rest of the disk.
+- **Failure:** an A/B upgrade clears the target slot, and the active slot still boots. A
+  new installation reports the error and has no bootable system, like after any failed
+  `stream-image`.
+
+BOOTy refuses the image before the wipe (`BOOTY-IMG-010`) when `/boot` is not
+ext2/3/4, when there are several such partitions, and with
+`PARTITION_LAYOUT_IMAGE_PATH`. Then put `/boot` on the root filesystem of the image and
+remove the partition. Limits:
 
 - The partition table does not show other separate `/boot` partitions, for
   example in an MBR image with two Linux partitions. BOOTy does not refuse them.
 - BOOTy cannot read the partition table of a qcow2 image before the wipe. It
-  refuses such an image only before it copies the root.
+  refuses such an image only before it copies the root, also with an ext4 `/boot`.
 
 ## Filesystem Check, Partition Growth and Resize
 

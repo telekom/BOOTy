@@ -5,6 +5,7 @@ package image
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"hash"
@@ -34,6 +35,9 @@ type ABTargets struct {
 	RootPartition       string
 	SourceRootLabel     string
 	SourceRootPartition int
+	// SeparateBoot gets the separate /boot partition of the image, which the
+	// caller must merge into the root. Without it such an image is refused.
+	SeparateBoot *BootImage
 }
 
 // RootTarget names an already-created target root partition for custom layouts.
@@ -44,6 +48,7 @@ type RootTarget struct {
 	BootPartition       string
 	SourceRootLabel     string
 	SourceRootPartition int
+	SeparateBoot        *BootImage // as in ABTargets
 }
 
 type abDirtyTargetsError struct {
@@ -128,6 +133,7 @@ func StreamRoot(ctx context.Context, url string, target RootTarget, opts ...Stre
 		BootPartition:       target.BootPartition,
 		SourceRootLabel:     target.SourceRootLabel,
 		SourceRootPartition: target.SourceRootPartition,
+		SeparateBoot:        target.SeparateBoot,
 	}, opts...)
 }
 
@@ -207,11 +213,18 @@ func streamABRaw(ctx context.Context, src io.Reader, target ABTargets, opt Strea
 	if err != nil {
 		return err
 	}
-	if hasSeparateBoot(parts) { // the image can change after the check before the wipe
-		return ErrSeparateBoot
-	}
-
 	var ranges []abStreamRange
+	bootHash := sha256.New()
+	if hasSeparateBoot(parts) { // the image can change after the check before the wipe
+		part, ok := separateBootPartition(parts)
+		if !ok || target.SeparateBoot == nil {
+			return ErrSeparateBoot
+		}
+		*target.SeparateBoot = BootImage{Start: part.Start * gptSectorSize, Size: part.Size * gptSectorSize}
+		ranges = append(ranges, abStreamRange{
+			name: "/boot", start: target.SeparateBoot.Start, size: target.SeparateBoot.Size, hash: bootHash,
+		})
+	}
 	if target.BootPartition != "" {
 		if boot, ok := selectSourceBootPartition(parts); ok {
 			ranges = append(ranges, abStreamRange{
@@ -244,6 +257,9 @@ func streamABRaw(ctx context.Context, src io.Reader, target ABTargets, opt Strea
 	}
 	if err := verifyChecksum(checksum, opt); err != nil {
 		return dirtyABTargetsError(err, abRangeTargets(ranges)...)
+	}
+	if target.SeparateBoot != nil {
+		bootHash.Sum(target.SeparateBoot.SHA256[:0])
 	}
 	return nil
 }

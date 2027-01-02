@@ -601,6 +601,24 @@ jobs:
               sudo apt-get install -y --no-install-recommends python3-virt-firmware || sudo pip3 install --break-system-packages virt-firmware
               docker buildx build --platform linux/amd64 --target iso --build-arg "BOOTY_COMMIT_TIME=$(git log -1 --format=%cI)" --build-arg "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" --output type=local,dest=out-iso -f initrd.Dockerfile .
               echo "BOOTY_MOK_ENROLL_EFI=/dev/null" >> "${GITHUB_ENV}"
+          # The unchanged cloud image, whose /boot is a separate partition, in A/B
+          # mode and with PARTITION_LAYOUT: BOOTy moves /boot into the root.
+          - scenario: cloud-image-ubuntu-24.04
+            qemu_extra: ""
+            test_tag: e2e
+            test_regex: "^TestCloudImage"
+            go_timeout: 60m
+            timeout_minutes: 85
+            privileged: true
+            ovmf_code: /usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+            mirror_os_image: ubuntu-24.04-server-cloudimg-amd64.img
+            mirror_os_image_url: https://cloud-images.ubuntu.com/releases/noble/release-20260911/ubuntu-24.04-server-cloudimg-amd64.img
+            mirror_os_image_sha256: 612b2c0cc1bc413a6cb8c38fd611794caf0f2b436c50013d8b3794db12ad7354
+            setup: |
+              sudo apt-get install -y --no-install-recommends efibootmgr zstd
+              sudo apt-get install -y --no-install-recommends python3-virt-firmware || sudo pip3 install --break-system-packages virt-firmware
+              docker buildx build --platform linux/amd64 --target iso --build-arg "BOOTY_COMMIT_TIME=$(git log -1 --format=%cI)" --build-arg "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" --output type=local,dest=out-iso -f initrd.Dockerfile .
+              echo "BOOTY_MOK_ENROLL_EFI=/dev/null" >> "${GITHUB_ENV}"
           # AB_CONFIRM=node-ready with a fake API server: a healthy new slot
           # becomes permanent, an unhealthy one returns.
           - scenario: ab-confirm-ubuntu-24.04

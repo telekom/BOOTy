@@ -735,8 +735,8 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `failed to detach loop device`: `device`, `error`
 - `failed to open device for wipe`: `device`, `error`
 - `failed to sync wipe`: `device`, `error`
+- `failed to unmount a partition copy of the image`: `error`, `mountpoint`
 - `failed to unmount ramdisk`: `error`
-- `failed to unmount the EFI system partition of the image`: `error`, `mountpoint`
 - `failed to wipe partition table`: `device`, `error`
 - `failed to wipe the end of the device`: `device`, `error`
 - `hole punch failed, writing zeros from here on`: `error`
@@ -1092,7 +1092,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `progress resumed, petting the watchdog again`: `step`
 - `watchdog keepalive failed`: `error`
 
-### INFO (511 messages)
+### INFO (513 messages)
 
 #### INFO `.`
 
@@ -1300,6 +1300,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `qcow2 image detected, writing to ramdisk for conversion`: `device`, `source`
 - `ramdisk mounted`: `mem_available_mib`, `path`, `size_mib`
 - `raw image written to device`: `bytes`
+- `reading the image again for its /boot partition`: `bytes`, `url`
 - `root image streaming`: `root`, `url`
 - `selected best image source`: `response_time`, `url`
 - `selecting best image source`: `candidates`
@@ -1543,6 +1544,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `mellanox: mstconfig not found, skipping`: `error`
 - `mellanox: no ConnectX Ethernet NICs found, skipping`
 - `mellanox: set NUM_OF_VFS`: `nic`, `target`
+- `merged the separate /boot partition of the image into the root`: `bytes`
 - `mirror already assembled`: `array`
 - `mirroring root disk`: `disk1`, `disk2`, `mirroringMode`
 - `module signing certificate left for the provisioner to enroll`: `cert`

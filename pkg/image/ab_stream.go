@@ -4,6 +4,7 @@ package image
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -35,6 +36,7 @@ type abStreamRange struct {
 	start int64
 	size  int64
 	dst   string
+	hash  io.Writer // gets the range instead of dst
 }
 
 func readStreamPrefix(r io.Reader, limit int64) ([]byte, error) {
@@ -214,6 +216,14 @@ func copyABStreamRanges(ctx context.Context, src io.Reader, ranges []abStreamRan
 			return dirtyABTargetsError(fmt.Errorf("skipping to %s partition at byte %d: %w", r.name, r.start, err), dirtyTargets...)
 		}
 		pos = r.start
+
+		if r.hash != nil {
+			if n, err := copyReader(ctx, r.hash, io.LimitReader(src, r.size)); err != nil || n != r.size {
+				return dirtyABTargetsError(fmt.Errorf("reading the %s partition: %d of %d bytes: %w", r.name, n, r.size, cmp.Or(err, io.ErrUnexpectedEOF)), dirtyTargets...)
+			}
+			pos += r.size
+			continue
+		}
 
 		slog.Info("streaming source partition to A/B target", "partition", r.name, "dst", r.dst, "bytes", r.size)
 		if err := copyReaderRangeToDevice(ctx, src, r.dst, r.size); err != nil {
