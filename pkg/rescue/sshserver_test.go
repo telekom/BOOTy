@@ -151,6 +151,64 @@ func withConfig(c *ssh.ClientConfig, f func(*ssh.ClientConfig)) *ssh.ClientConfi
 	return c
 }
 
+// TestStartAnswersExecRequest: the reply is out when start returns. Later, a
+// short command can close the channel first, and its client gets EOF.
+func TestStartAnswersExecRequest(t *testing.T) {
+	var lc net.ListenConfig
+	l, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	signer, _ := newTestKey(t)
+	client := make(chan error, 1)
+	go func() {
+		c, err := ssh.Dial("tcp", l.Addr().String(), clientConfig("root", ssh.PublicKeys(signer)))
+		if err != nil {
+			client <- err
+			return
+		}
+		defer func() { _ = c.Close() }()
+		sess, err := c.NewSession()
+		if err == nil {
+			err = sess.Run(":")
+		}
+		client <- err
+	}()
+
+	raw, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(signer)
+	conn, chans, global, err := ssh.NewServerConn(raw, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go ssh.DiscardRequests(global)
+	ch, reqs, err := (<-chans).Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := <-reqs
+	if req.Type != "exec" || !req.WantReply {
+		t.Fatalf("request %q, WantReply %v", req.Type, req.WantReply)
+	}
+	s := &session{rescueConn: &rescueConn{ctx: t.Context(), conn: conn, opts: &keyOptions{}}, ctx: t.Context(), ch: ch}
+	if err := s.start(req); err != nil {
+		t.Fatal(err)
+	}
+	if req.WantReply {
+		t.Fatal("start returned without a reply to the request")
+	}
+	go ssh.DiscardRequests(reqs)
+	if err := <-client; err != nil {
+		t.Errorf("client: %v", err)
+	}
+}
+
 // assertSessionFeatures checks the PTY, window changes, exit status,
 // signals and the refused env request.
 func assertSessionFeatures(t *testing.T, c *ssh.Client) {
