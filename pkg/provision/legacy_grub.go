@@ -83,7 +83,7 @@ func (c *Configurator) legacyKernelParams(cfg *config.MachineConfig) (string, er
 	if err != nil {
 		return "", err
 	}
-	return strings.Join(strings.Fields("ds=nocloud "+c.legacyConsoleParam()+" "+extra+" "+abRoot), " "), nil
+	return strings.Join(strings.Fields("ds=nocloud "+c.legacyConsoleParam()+" "+extra+" "+abRoot+abPanicParam(cfg, extra)), " "), nil
 }
 
 // legacyConsoleParam returns console=ttyS0,115200n8, or ttyS1 on Lenovo

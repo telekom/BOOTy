@@ -109,6 +109,7 @@ RUN --mount=type=cache,sharing=locked,id=gomod,target=/go/pkg/mod/cache \
       -X github.com/telekom/BOOTy/pkg/buildinfo.commitTime=${BOOTY_COMMIT_TIME} \
       -X github.com/telekom/BOOTy/pkg/buildinfo.flavor=${BOOTY_FLAVOR}" -o init
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o esp-sync ./cmd/booty-esp-sync
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o ab-confirm ./cmd/booty-ab-confirm
 
 # Build a removable UEFI fallback loader that BOOTy can copy into a target ESP.
 # The embedded config loads EFI/BOOT/grub.cfg from the ESP; BOOTy writes that
@@ -464,6 +465,7 @@ COPY --from=dev /go/src/github.com/telekom/BOOTy/init .
 RUN ln -sf ../init bin/booty
 RUN mkdir -p usr/lib/booty
 COPY --from=dev /go/src/github.com/telekom/BOOTy/esp-sync usr/lib/booty/booty-esp-sync
+COPY --from=dev /go/src/github.com/telekom/BOOTy/ab-confirm usr/lib/booty/booty-ab-confirm
 COPY --from=efi-fallback /out/ usr/lib/booty/efi/
 COPY --from=mok-enroll /out/mok-enroll.efi usr/lib/booty/mok-enroll.efi
 
@@ -750,6 +752,7 @@ COPY --from=dev /go/src/github.com/telekom/BOOTy/init .
 RUN ln -sf ../init bin/booty
 RUN mkdir -p usr/lib/booty
 COPY --from=dev /go/src/github.com/telekom/BOOTy/esp-sync usr/lib/booty/booty-esp-sync
+COPY --from=dev /go/src/github.com/telekom/BOOTy/ab-confirm usr/lib/booty/booty-ab-confirm
 COPY --from=efi-fallback /out/ usr/lib/booty/efi/
 COPY --from=mok-enroll /out/mok-enroll.efi usr/lib/booty/mok-enroll.efi
 

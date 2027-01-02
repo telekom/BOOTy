@@ -24,11 +24,15 @@ var errSameSlotUUID = errors.New("the image has the file system UUID of the acti
 // image share it. The grub.cfg of a slot finds its root by UUID, and GRUB
 // then loads the kernel from the first match, which can be the other slot.
 //
-// It is the last part of stream-image: if it fails, it clears the target slot,
+// It is a part of stream-image: if it fails, it clears the target slot,
 // so that the active slot still boots, and a resumed run writes it again.
 // active is from activeSlotUUID.
 func (o *Orchestrator) separateABSlotUUID(ctx context.Context, active string) error {
-	err := o.changeTargetSlotUUID(ctx, active)
+	return o.clearFailedTarget(ctx, o.changeTargetSlotUUID(ctx, active))
+}
+
+// clearFailedTarget clears the target slot when err is not nil.
+func (o *Orchestrator) clearFailedTarget(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -214,9 +218,18 @@ func (o *Orchestrator) activeSlotUUID(ctx context.Context) (string, error) {
 // slotUUID returns the UUID of the file system on dev, "" for one without
 // (squashfs).
 func (o *Orchestrator) slotUUID(ctx context.Context, dev string) (string, error) {
+	uuid, err := o.probeTag(ctx, dev, "UUID")
+	if err != nil {
+		return "", fmt.Errorf("compare the file system UUIDs of the A/B slots: %w", err)
+	}
+	return uuid, nil
+}
+
+// probeTag returns a blkid value of dev, or "" when dev has none.
+func (o *Orchestrator) probeTag(ctx context.Context, dev, tag string) (string, error) {
 	// -p reads the device and says so when it cannot; without it, blkid ends
 	// with the same code 2 and no text in both cases.
-	out, err := o.disk.Run(ctx, "blkid", "-p", "-s", "UUID", "-o", "value", dev)
+	out, err := o.disk.Run(ctx, "blkid", "-p", "-s", tag, "-o", "value", dev)
 	text := strings.TrimSpace(string(out))
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 2 && text == "" {
@@ -227,13 +240,14 @@ func (o *Orchestrator) slotUUID(ctx context.Context, dev string) (string, error)
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("compare the file system UUIDs of the A/B slots: blkid %s: %s: %w", dev, text, err)
+		return "", fmt.Errorf("blkid %s: %s: %w", dev, text, err)
 	}
 	return text, nil
 }
 
-// checkReadable reads the part of dev that has the file system headers.
-func checkReadable(dev string) error {
+// checkReadable reads the part of dev that has the file system headers. Tests
+// replace it.
+var checkReadable = func(dev string) error {
 	f, err := os.Open(dev) //nolint:gosec // a partition of the target disk
 	if err != nil {
 		return err //nolint:wrapcheck // names the device

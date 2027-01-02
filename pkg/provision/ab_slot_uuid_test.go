@@ -40,10 +40,10 @@ func (c *slotUUIDCommander) Run(ctx context.Context, name string, args ...string
 		return []byte(name + ": refused"), err
 	}
 	switch {
-	case name == "blkid" && slices.Contains(args, "TYPE"):
-		return []byte(cmp.Or(c.fsType, "ext4") + "\n"), nil
 	case name == "blkid" && c.fail[device] != nil:
 		return nil, c.fail[device]
+	case name == "blkid" && slices.Contains(args, "TYPE"):
+		return []byte(cmp.Or(c.fsType, "ext4") + "\n"), nil
 	case name == "wipefs":
 		c.wiped = append(c.wiped, device)
 		c.uuids[device] = ""

@@ -6,6 +6,8 @@ Lightweight initramfs agent for bare-metal OS provisioning. Boots as PID 1, read
 
 - `cmd/` — CLI entry point (Cobra)
 - `pkg/provision/` — provisioning orchestrator; keep step-count claims consistent with `TestProvisionStepCount`
+- `pkg/abslot/` — A/B slot selection on the ESP: GRUB configuration, markers, environment file; used by `pkg/provision` and `pkg/abconfirm`
+- `pkg/abconfirm/`, `cmd/booty-ab-confirm/` — helper that runs in the installed system and confirms a new A/B slot
 - `pkg/config/` — MachineConfig, Provider interface, Status types
 - `pkg/crash/` — Startup crash artifact collection, metadata manifests, CAPRF/S3 upload contracts
 - `pkg/network/` — Pluggable networking: DHCP, static, FRR/EVPN, GoBGP, and Linux bonds

@@ -81,6 +81,10 @@ and, with `OOB_EFI_VAR`, in the `BootyLastResult` UEFI variable.
 | `BOOTY-EFI-014` | permanent | `*` | Secure Boot is on, and the image or layout for a new A/B or PARTITION_LAYOUT installation (also a qcow2 image, which cannot be checked) or the ESP of an A/B upgrade has no signed boot loader. Found before the disk changes. |
 | `BOOTY-EFI-015` | environment | `check-secureboot-loader` | Reading the Secure Boot state, or the image to look for a signed boot loader before the disk wipe, failed. The disk is unchanged. |
 | `BOOTY-EFI-016` | hardware | `stage-ab-trial` | Preparing the firmware boot of the new A/B slot failed. The firmware starts the active slot. |
+| `BOOTY-EFI-018` | permanent | `*` | The boot loader starts, or may start, an A/B slot that is not AB_ACTIVE_SLOT: the value is old, the new slot was never confirmed, the medium of a finished upgrade is still inserted, or the grub.cfg files on the EFI system partition disagree. No slot was changed. |
+| `BOOTY-EFI-019` | config | `install-ab-confirm` | Installing the service that confirms an A/B slot failed. |
+| `BOOTY-EFI-020` | hardware | `mark-ab-slot` | Writing the marker of the new A/B slot failed. The firmware starts the active slot. |
+| `BOOTY-EFI-021` | permanent | `*` | AB_CONFIRM is not possible: the flavor of BOOTy has no booty-ab-confirm (slim and micro), the EFI system partition has, or would get, no boot loader configuration of BOOTy, or EFI/BOOT has a signed GRUB without the directory of its vendor. No slot was changed. |
 | `BOOTY-EFI-017` | config | `*` | The EFI system partition of the image is larger than AB_BOOT_SIZE_MB or the /boot/efi partition of PARTITION_LAYOUT. Found before the disk changes. |
 | `BOOTY-EFI-003` | hardware | `remove-efi-entries` | Removing EFI boot entries failed. |
 | `BOOTY-EFI-004` | hardware | `remove-all-efi-entries` | Removing all EFI boot entries failed. |

@@ -24,6 +24,7 @@ import (
 
 	"github.com/telekom/t-caas-go-library/pkg/redact"
 
+	"github.com/telekom/BOOTy/pkg/abslot"
 	"github.com/telekom/BOOTy/pkg/config"
 	"github.com/telekom/BOOTy/pkg/disk"
 	exec "github.com/telekom/BOOTy/pkg/executil"
@@ -515,7 +516,7 @@ func (c *Configurator) resolvedKernelParams(cfg *config.MachineConfig) (params, 
 	if abRootParam != "" {
 		params += " " + abRootParam
 	}
-	return params, consoleParam, nil
+	return params + abPanicParam(cfg, params), consoleParam, nil
 }
 
 // resolvedExtraKernelParams validates operator kernel parameters and removes
@@ -638,14 +639,15 @@ func abRootKernelParamForSlot(slot, scheme string) string {
 // without writing firmware NVRAM. BOOTy first uses its bundled standalone
 // loader so minimal immutable target roots do not need grub-efi packages. If
 // the asset is unavailable, it falls back to the target-root grub-install path
-// to preserve compatibility with older initramfs builds.
-func (c *Configurator) InstallEFIFallbackLoader(ctx context.Context, diskDev, rootDev string) error {
+// to preserve compatibility with older initramfs builds. slot is the A/B slot
+// that rootDev is, or "".
+func (c *Configurator) InstallEFIFallbackLoader(ctx context.Context, diskDev, rootDev, slot string) error {
 	var err error
 	diskDev, err = validateChrootDevicePath("EFI fallback disk device", diskDev)
 	if err != nil {
 		return err
 	}
-	err = c.installBundledEFIFallbackLoader(rootDev)
+	err = c.installBundledEFIFallbackLoader(rootDev, slot)
 	if err == nil {
 		return nil
 	}
@@ -716,48 +718,59 @@ func (c *Configurator) InstallESPSync(sourcePartUUID, destinationPartUUID string
 	if err != nil {
 		return err
 	}
-	asset := filepath.Join(ramdiskRoot, "usr", "lib", "booty", "booty-esp-sync")
-	if _, err := os.Stat(asset); err != nil {
-		return fmt.Errorf("ESP synchronizer asset %s: %w", asset, err)
-	}
-	const helper = "/usr/local/libexec/booty-esp-sync"
-	helperPath := filepath.Join(c.rootDir, strings.TrimPrefix(helper, "/"))
-	if err := ensureTargetParentWithinRoot(c.rootDir, filepath.Dir(helperPath)); err != nil {
+	if err := c.installTargetHelper("booty-esp-sync"); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(helperPath), 0o755); err != nil {
-		return fmt.Errorf("create ESP synchronizer directory: %w", err)
-	}
-	if err := copyRegularFile(asset, helperPath, 0o755); err != nil {
-		return fmt.Errorf("install ESP synchronizer: %w", err)
-	}
-	return c.installESPSyncFiles(sourcePartUUID, destinationPartUUID)
-}
-
-func (c *Configurator) installESPSyncFiles(sourcePartUUID, destinationPartUUID string) error {
 	configPath := filepath.Join(c.rootDir, "etc", "booty", "esp-sync.conf")
 	configText := fmt.Sprintf("source_partuuid=%s\ndestination_partuuid=%s\n", sourcePartUUID, destinationPartUUID)
 	if err := writeTargetRootFile(c.rootDir, configPath, []byte(configText)); err != nil {
 		return fmt.Errorf("write ESP synchronizer config: %w", err)
 	}
-	unitPath := filepath.Join(c.rootDir, "etc", "systemd", "system", "booty-esp-sync.service")
-	unit := fmt.Sprintf(espSyncService, sourcePartUUID, destinationPartUUID)
-	if err := writeTargetRootFile(c.rootDir, unitPath, []byte(unit)); err != nil {
-		return fmt.Errorf("write ESP synchronizer service: %w", err)
+	return c.enableTargetUnit("booty-esp-sync.service", fmt.Sprintf(espSyncService, sourcePartUUID, destinationPartUUID))
+}
+
+// installTargetHelper copies a helper binary of the ramdisk into the target.
+func (c *Configurator) installTargetHelper(name string) error {
+	asset := targetHelperAsset(name)
+	if _, err := os.Stat(asset); err != nil {
+		return fmt.Errorf("helper asset %s: %w", asset, err)
 	}
-	wants := filepath.Join(c.rootDir, "etc", "systemd", "system", "multi-user.target.wants")
+	helperPath := filepath.Join(c.rootDir, "usr", "local", "libexec", name)
+	if err := ensureTargetParentWithinRoot(c.rootDir, filepath.Dir(helperPath)); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(helperPath), 0o755); err != nil {
+		return fmt.Errorf("create the directory of %s: %w", name, err)
+	}
+	if err := copyRegularFile(asset, helperPath, 0o755); err != nil {
+		return fmt.Errorf("install %s: %w", name, err)
+	}
+	return nil
+}
+
+func targetHelperAsset(name string) string {
+	return filepath.Join(ramdiskRoot, "usr", "lib", "booty", name)
+}
+
+// enableTargetUnit writes a systemd unit into the target and enables it.
+func (c *Configurator) enableTargetUnit(name, text string) error {
+	unitPath := filepath.Join(c.rootDir, "etc", "systemd", "system", name)
+	if err := writeTargetRootFile(c.rootDir, unitPath, []byte(text)); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	wants := filepath.Join(filepath.Dir(unitPath), "multi-user.target.wants")
 	if err := ensureTargetParentWithinRoot(c.rootDir, wants); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(wants, 0o755); err != nil {
-		return fmt.Errorf("create ESP synchronizer wants directory: %w", err)
+		return fmt.Errorf("create the wants directory of %s: %w", name, err)
 	}
-	link := filepath.Join(wants, "booty-esp-sync.service")
+	link := filepath.Join(wants, name)
 	if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("replace ESP synchronizer enablement: %w", err)
+		return fmt.Errorf("replace the link of %s: %w", name, err)
 	}
-	if err := os.Symlink("../booty-esp-sync.service", link); err != nil {
-		return fmt.Errorf("enable ESP synchronizer: %w", err)
+	if err := os.Symlink("../"+name, link); err != nil {
+		return fmt.Errorf("enable %s: %w", name, err)
 	}
 	return nil
 }
@@ -766,7 +779,7 @@ func (c *Configurator) installESPSyncFiles(sourcePartUUID, destinationPartUUID s
 // the target root. It uses the shim and GRUB that the image put on the ESP
 // (signedLoaderVendor), which also boot with Secure Boot on, or else the
 // unsigned loader of the ramdisk.
-func (c *Configurator) installBundledEFIFallbackLoader(rootDev string) error {
+func (c *Configurator) installBundledEFIFallbackLoader(rootDev, slot string) error {
 	loaderName, err := efiRemovableLoaderName(runtime.GOARCH)
 	if err != nil {
 		return err
@@ -786,12 +799,12 @@ func (c *Configurator) installBundledEFIFallbackLoader(rootDev string) error {
 	if _, err := os.Stat(targetGrub); err != nil {
 		return fmt.Errorf("target GRUB config %s is required for EFI fallback handoff: %w", targetGrub, err)
 	}
-	marker, err := writeGRUBMarker(c.rootDir, rootDev)
+	grubCfg, err := c.newGRUBHandoff(rootDev, slot)
 	if err != nil {
 		return err
 	}
 	if vendor != "" {
-		return installSignedLoader(c.rootDir, targetESP, vendor, runtime.GOARCH, grubHandoffConfig(marker))
+		return installSignedLoader(c.rootDir, targetESP, vendor, runtime.GOARCH, grubCfg)
 	}
 
 	efiBootDir := filepath.Join(c.rootDir, targetESP, "EFI", "BOOT")
@@ -804,32 +817,57 @@ func (c *Configurator) installBundledEFIFallbackLoader(rootDev string) error {
 	if err := copyRegularFile(assetPath, filepath.Join(efiBootDir, loaderName), 0o644); err != nil {
 		return fmt.Errorf("copy bundled EFI fallback loader: %w", err)
 	}
-	if err := writeFileAtomic(filepath.Join(efiBootDir, "grub.cfg"), []byte(grubHandoffConfig(marker)), 0o644); err != nil {
+	if slot != "" {
+		if err := removeUnusedGRUB(efiBootDir); err != nil {
+			return err
+		}
+	}
+	if err := writeFileAtomic(filepath.Join(efiBootDir, "grub.cfg"), []byte(grubCfg), 0o644); err != nil {
 		return fmt.Errorf("writing EFI fallback grub config: %w", err)
 	}
-	slog.Info("installed bundled EFI fallback loader", "loader", filepath.Join(efiBootDir, loaderName), "root", rootDev, "marker", marker)
+	slog.Info("installed bundled EFI fallback loader", "loader", filepath.Join(efiBootDir, loaderName), "root", rootDev)
 	return nil
 }
 
-// writeGRUBMarker writes a file with a unique name into the target root and
-// returns its path there. GRUB finds the slot by it.
-func writeGRUBMarker(root, rootDev string) (string, error) {
-	handoffID, err := newEFIFallbackHandoffID()
+// removeUnusedGRUB removes the GRUB of the image from EFI/BOOT: nothing starts it
+// with the loader of BOOTy, and booty-ab-confirm would take it for a signed one.
+func removeUnusedGRUB(efiBootDir string) error {
+	_, grub, err := efiLoaderNames(runtime.GOARCH)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(efiBootDir, grub)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove the unused GRUB of the image: %w", err)
+	}
+	return nil
+}
+
+// newGRUBHandoff writes the marker of the target root, and for an A/B slot the
+// selection on the ESP. It returns the grub.cfg for the ESP.
+func (c *Configurator) newGRUBHandoff(rootDev, slot string) (string, error) {
+	id, err := newEFIFallbackHandoffID()
 	if err != nil {
 		return "", fmt.Errorf("creating EFI fallback handoff id: %w", err)
 	}
-	marker := grubMarkerPrefix + handoffID
-	markerPath := filepath.Join(root, marker)
-	if err := ensureTargetParentWithinRoot(root, filepath.Dir(markerPath)); err != nil {
-		return "", fmt.Errorf("EFI fallback marker directory: %w", err)
+	if slot == "" {
+		marker := abslot.MarkerPrefix + id
+		return abslot.HandoffConfig(marker), writeGRUBMarker(c.rootDir, marker, rootDev)
 	}
-	if err := os.MkdirAll(filepath.Dir(markerPath), 0o755); err != nil {
-		return "", fmt.Errorf("creating EFI fallback marker directory: %w", err)
+	if err := c.writeSlotMarker(id, slot, rootDev); err != nil {
+		return "", err
 	}
-	if err := writeFileAtomic(markerPath, []byte(rootDev+"\n"), 0o644); err != nil {
-		return "", fmt.Errorf("writing EFI fallback marker: %w", err)
+	esp := filepath.Join(c.rootDir, targetESP)
+	bootDir := filepath.Join(esp, "EFI", "BOOT")
+	if err := ensureTargetParentWithinRoot(c.rootDir, bootDir); err != nil {
+		return "", fmt.Errorf("EFI fallback directory: %w", err)
 	}
-	return marker, nil
+	if err := os.MkdirAll(bootDir, 0o755); err != nil {
+		return "", fmt.Errorf("creating EFI fallback directory: %w", err)
+	}
+	if err := abslot.WriteSelection(esp, id, abslot.Selection{Slot: slot}); err != nil {
+		return "", fmt.Errorf("select the new A/B slot: %w", err)
+	}
+	return abslot.GRUBConfig(id), nil
 }
 
 func validateChrootDevicePath(name, value string) (string, error) {

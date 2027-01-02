@@ -84,7 +84,7 @@ var nonPersonalFields = strings.Fields(`
 	fs fsType gateway got gw handoff hardened headerBytes hold host_key id idle iface image image_count images
 	import_statements include index initrd interface internal ipmi_subnet issuer iteration keepalive
 	keepalive_every kernel keys label leaf_asn leftAlone len level link linkIndex links lldp_neighbors loader
-	localASN local_asn luksUUID lv majors managed mapped marker matches max maxFrameSize max_skew
+	localASN local_asn luksUUID lv majors managed mapped matches max maxFrameSize max_skew
 	memAvailableMiB memTotalMiB mem_available_mib member members message method mgmtAddresses min_available_mib
 	min_disk_size_gb minSizeBytes minSizeGB mirroringMode mode module modules mount mountpoint mountpoints mtu multihop
 	multiplier name native neighbor new nexthop nexthops nic nics nsid ntp num numVFs nvme of offset old onDrift
@@ -94,7 +94,7 @@ var nonPersonalFields = strings.Fields(`
 	readOnly reason reboot recoverySlot ref remoteASN reportPath required reset_within resolvers response_time
 	result root rootHash rootLV router row run rx search sectors secureBoot selected selectedBy seq server
 	servers set_back_by set_name setting severity sha256 signature signing sink size sizeBytes sizeGB sizeMB
-	sizePct size_mib skew skew_seconds skip_reason skipped slave source source_partition src state
+	sizePct size_mib skew skew_seconds skip_reason skipped slave slot source source_partition src stable state
 	static_gateway status step successAction sys_entries sysext systemName table target time timeout to total
 	total_mib tpm2PCRs tpm2PublicKeyPCRs ttl tunnel_types tx type udev_name uefi unchanged_bytes underlay
 	underlay_subnet unit unmountError unmounted uploaded uptime url valid value var variable vendor version vg

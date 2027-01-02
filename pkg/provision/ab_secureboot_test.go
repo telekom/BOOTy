@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/telekom/BOOTy/pkg/abslot"
 	"github.com/telekom/BOOTy/pkg/config"
 	"github.com/telekom/BOOTy/pkg/disk"
 	"github.com/telekom/BOOTy/pkg/image"
@@ -181,8 +182,8 @@ func TestCheckSecureBootLoaderUpgradeESP(t *testing.T) {
 	if err := o.checkSecureBootLoader(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(esp, abTrialEnv)); !os.IsNotExist(err) {
-		t.Fatalf("the check created the trial flag: %v", err)
+	if envs, err := filepath.Glob(filepath.Join(esp, "EFI/BOOT/*.env")); err != nil || len(envs) != 0 {
+		t.Fatalf("the check wrote %v, %v", envs, err)
 	}
 	if cfg.Provision.Disk.PartitionLayout != layout {
 		t.Fatal("the check changed the partition layout that detect-disk reads")
@@ -200,7 +201,11 @@ func TestRefusedImageKeepsABTrial(t *testing.T) {
 	withSecureBoot(t, true)
 	esp := t.TempDir()
 	writeVendorESP(t, esp)
-	writeFile(t, filepath.Join(esp, abTrialEnv), "booty_trial=1\n")
+	writeFile(t, filepath.Join(esp, "EFI/ubuntu/grub.cfg"), abslot.GRUBConfig("aa"))
+	trial := abslot.Selection{Slot: "a", Try: "b"}
+	if err := abslot.WriteSelection(esp, "aa", trial); err != nil {
+		t.Fatal(err)
+	}
 	oldInspect := inspectImagePartitions
 	t.Cleanup(func() { inspectImagePartitions = oldInspect })
 	inspectImagePartitions = func(context.Context, string) (image.Partitions, error) {
@@ -209,7 +214,9 @@ func TestRefusedImageKeepsABTrial(t *testing.T) {
 	if err := newUpgrade(t, abSecureBootConfig(true), esp).checkBootLoaderImage(context.Background()); !errors.Is(err, image.ErrSeparateBoot) {
 		t.Fatalf("err = %v", err)
 	}
-	requireESPFile(t, esp, abTrialEnv, "booty_trial=1\n")
+	if got, err := abslot.ReadSelection(esp, "aa"); err != nil || got != trial {
+		t.Fatalf("selection = %+v, %v", got, err)
+	}
 }
 
 // A run that is resumed after stage-ab-trial changes the new slot again.
@@ -217,12 +224,15 @@ func TestResumeDisablesABTrialUntilTheEnd(t *testing.T) {
 	withSecureBoot(t, true)
 	esp := t.TempDir()
 	writeVendorESP(t, esp)
-	writeFile(t, filepath.Join(esp, abTrialEnv), "booty_trial=1\n")
+	writeFile(t, filepath.Join(esp, "EFI/ubuntu/grub.cfg"), abslot.GRUBConfig("aa"))
+	if err := abslot.WriteSelection(esp, "aa", abslot.Selection{Slot: "a", Try: "b"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := newUpgrade(t, abSecureBootConfig(true), esp).checkSecureBootLoader(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if env, err := os.ReadFile(filepath.Join(esp, abTrialEnv)); err != nil || !strings.Contains(string(env), "booty_trial=0\n") {
-		t.Fatalf("flag = %q, %v", env, err)
+	if got, err := abslot.ReadSelection(esp, "aa"); err != nil || got != (abslot.Selection{Slot: "a"}) {
+		t.Fatalf("selection = %+v, %v", got, err)
 	}
 	for _, step := range []string{"check-secureboot-loader", "stage-ab-trial"} {
 		if _, ok := resumeStateSteps()[step]; !ok {
@@ -344,7 +354,7 @@ func TestInstallEFIFallbackLoaderUsesSignedLoaderOfImage(t *testing.T) {
 	mustMkdir(t, filepath.Join(c.rootDir, "boot", "grub"), 0o755)
 	writeFile(t, filepath.Join(c.rootDir, "boot", "grub", "grub.cfg"), "menuentry test {}\n")
 
-	if err := c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2"); err != nil {
+	if err := c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2", "b"); err != nil {
 		t.Fatal(err)
 	}
 	requireESPFile(t, esp, "EFI/BOOT/"+removable, "shim")
@@ -353,12 +363,19 @@ func TestInstallEFIFallbackLoaderUsesSignedLoaderOfImage(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(esp, "EFI/BOOT", fallback)); !os.IsNotExist(err) {
 		t.Fatalf("%s is still there: %v", fallback, err)
 	}
-	markers, err := filepath.Glob(filepath.Join(c.rootDir, "etc/booty/grub-target-*"))
-	if err != nil || len(markers) != 1 {
-		t.Fatalf("markers = %v, %v", markers, err)
+	grubCfg, err := os.ReadFile(filepath.Join(esp, "EFI/BOOT/grub.cfg"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	requireESPFile(t, esp, "EFI/BOOT/grub.cfg", grubHandoffConfig("/etc/booty/"+filepath.Base(markers[0])))
-	requireESPFile(t, esp, "EFI/ubuntu/grub.cfg", grubHandoffConfig("/etc/booty/"+filepath.Base(markers[0])))
+	id := abslot.InstallationID(grubCfg)
+	requireESPFile(t, esp, "EFI/BOOT/grub.cfg", abslot.GRUBConfig(id))
+	requireESPFile(t, esp, "EFI/ubuntu/grub.cfg", abslot.GRUBConfig(id))
+	if got, err := abslot.ReadSelection(esp, id); err != nil || got != (abslot.Selection{Slot: "b"}) {
+		t.Fatalf("selection = %+v, %v", got, err)
+	}
+	if got := globNames(t, c.rootDir); len(got) != 1 || got[0] != filepath.Base(abslot.Marker(id, "b")) {
+		t.Fatalf("markers = %v", got)
+	}
 }
 
 func TestABUpgradeWithSecureBoot(t *testing.T) {
@@ -372,94 +389,72 @@ func TestABUpgradeWithSecureBoot(t *testing.T) {
 		t.Fatalf("ESP without signed loader: %v", err)
 	}
 
-	// The ESP still names the other slot, with the flag of an earlier trial
-	// and the unsigned loader of an earlier BOOTy.
+	// The ESP starts the other slot, has a trial that did not run and the
+	// unsigned loader of an earlier BOOTy.
 	_, grub, removable := writeVendorESP(t, esp)
-	writeFile(t, filepath.Join(esp, abTrialEnv), "booty_trial=1\n")
-	writeFile(t, filepath.Join(esp, "EFI/ubuntu/grub.cfg"), abTrialConfig(grubMarkerPrefix+"aa", grubMarkerPrefix+"bb"))
-	mustMkdir(t, filepath.Join(active, "etc/booty"), 0o755)
-	writeFile(t, filepath.Join(active, grubMarkerPrefix+"00ff"), "/dev/sda2\n")
-	activeOnly := grubHandoffConfig(grubMarkerPrefix + "00ff")
+	writeFile(t, filepath.Join(esp, "EFI/ubuntu/grub.cfg"), abslot.GRUBConfig("aa"))
+	if err := abslot.WriteSelection(esp, "aa", abslot.Selection{Slot: "a", Try: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	requireSelection := func(want abslot.Selection) {
+		t.Helper()
+		if got, err := abslot.ReadSelection(esp, "aa"); err != nil || got != want {
+			t.Fatalf("selection = %+v, %v; want %+v", got, err, want)
+		}
+		for _, dir := range []string{"ubuntu", "BOOT"} {
+			requireESPFile(t, esp, "EFI/"+dir+"/grub.cfg", abslot.GRUBConfig("aa"))
+		}
+	}
 	if err := errors.Join(o.requireABSecureBootUpgrade(context.Background()), o.pointFirmwareToActiveSlot(context.Background())); err != nil {
 		t.Fatal(err)
 	}
-	requireESPFile(t, esp, "EFI/ubuntu/grub.cfg", activeOnly)
+	requireSelection(abslot.Selection{Slot: "a"})
 	requireESPFile(t, esp, "EFI/BOOT/"+removable, "shim")
 	requireESPFile(t, esp, "EFI/BOOT/"+grub, "grub")
 
 	// The steps in between leave the ESP alone.
-	target := filepath.Join(o.config.rootDir, "boot", "efi")
-	mustMkdir(t, filepath.Dir(target), 0o755)
-	if err := os.Symlink(esp, target); err != nil {
-		t.Fatal(err)
-	}
 	if err := o.installEFIFallbackLoader(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	requireESPFile(t, esp, "EFI/ubuntu/grub.cfg", activeOnly)
-
+	requireSelection(abslot.Selection{Slot: "a"})
 	if err := o.stageABTrial(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	env, err := os.ReadFile(filepath.Join(esp, abTrialEnv))
-	if err != nil || len(env) != grubEnvSize || !strings.HasPrefix(string(env), "# GRUB Environment Block\nbooty_trial=1\n###") {
-		t.Fatalf("environment block (%d bytes) = %q, %v", len(env), env, err)
-	}
-	markers, err := filepath.Glob(filepath.Join(slot, grubMarkerPrefix+"*"))
-	if err != nil || len(markers) != 1 {
-		t.Fatalf("markers of the new slot = %v, %v", markers, err)
-	}
-	for _, dir := range []string{"ubuntu", "BOOT"} {
-		requireESPFile(t, esp, "EFI/"+dir+"/grub.cfg", abTrialConfig(grubMarkerPrefix+"00ff", "/etc/booty/"+filepath.Base(markers[0])))
-	}
+	requireSelection(abslot.Selection{Slot: "a", Try: "b"})
 	if hasCommandName(cmd.calls, "chroot") {
 		t.Fatal("the upgrade ran grub-install")
 	}
 }
 
-// The signed GRUB of some releases reads EFI/ubuntu/grub.cfg, which is written
-// first. When the next write fails, it must not start the new slot.
-func TestStageABTrialFailureLeavesFlagOff(t *testing.T) {
-	esp := t.TempDir()
-	writeVendorESP(t, esp)
-	writeFile(t, filepath.Join(esp, abTrialEnv), "booty_trial=1\n") // of an earlier trial
-	mustMkdir(t, filepath.Join(esp, "EFI/BOOT/grub.cfg"), 0o755)
-	if err := writeABTrial(esp, grubMarkerPrefix+"aa", grubMarkerPrefix+"bb"); err == nil {
-		t.Fatal("no error for a grub.cfg that cannot be written")
-	}
-	if env, err := os.ReadFile(filepath.Join(esp, abTrialEnv)); err != nil || strings.Contains(string(env), "booty_trial=1") {
-		t.Fatalf("flag = %q, %v", env, err)
-	}
-}
-
 // A failed stage-ab-trial must not leave a host that starts the new slot.
-func TestStageABTrialClearsFlagWhenUnmountFails(t *testing.T) {
+func TestStageABTrialClearsSelectionWhenUnmountFails(t *testing.T) {
 	cfg := abSecureBootConfig(true)
 	cfg.Provision.AB.FirmwareTrial = true
 	o := newTestOrchestrator(t, cfg, &mockProvider{})
-	o.targetDisk, o.bootPartition, o.rootPartition = "/dev/sda", "/dev/sda1", "/dev/sda3"
-	esp, active := t.TempDir(), t.TempDir()
+	o.targetDisk, o.bootPartition, o.rootPartition, o.abLoaderID = "/dev/sda", "/dev/sda1", "/dev/sda3", "aa"
+	esp := t.TempDir()
 	writeVendorESP(t, esp)
-	mustMkdir(t, filepath.Join(active, "etc/booty"), 0o755)
-	fakeMounts(t, map[string]string{"/dev/sda1": esp, "/dev/sda2": active, "/dev/sda3": t.TempDir()})
+	writeFile(t, filepath.Join(esp, "EFI/ubuntu/grub.cfg"), abslot.GRUBConfig("aa"))
+	fakeMounts(t, map[string]string{"/dev/sda1": esp})
 	busy, unmount := errors.New("busy"), unmountPart
+	failed := false
 	unmountPart = func(mgr *disk.Manager, dir string) error {
 		err := unmount(mgr, dir)
-		if env, _ := os.ReadFile(filepath.Join(esp, abTrialEnv)); strings.Contains(string(env), "booty_trial=1") {
-			err = busy
+		if s, _ := abslot.ReadSelection(esp, "aa"); s.Try != "" && !failed {
+			failed, err = true, busy
 		}
 		return err
 	}
 	if err := o.stageABTrial(context.Background()); !errors.Is(err, busy) {
 		t.Fatalf("err = %v", err)
 	}
-	if env, err := os.ReadFile(filepath.Join(esp, abTrialEnv)); err != nil || !strings.Contains(string(env), "booty_trial=0\n") {
-		t.Fatalf("flag = %q, %v", env, err)
+	if got, err := abslot.ReadSelection(esp, "aa"); err != nil || got != (abslot.Selection{Slot: "a"}) {
+		t.Fatalf("selection = %+v, %v", got, err)
 	}
 }
 
-// The flag is the last change. A step that fails after it, or a slot that is
-// still mounted, would leave a host that starts an unfinished slot.
+// The selection is the last change. A step that fails after it, or a slot that
+// is still mounted, would leave a host that starts an unfinished slot.
 func TestStageABTrialRunsLast(t *testing.T) {
 	steps := newTestOrchestrator(t, &config.MachineConfig{}, &mockProvider{}).provisionSteps()
 	stage := requireStepIndex(t, steps, "stage-ab-trial")

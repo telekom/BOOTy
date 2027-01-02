@@ -1052,7 +1052,7 @@ func TestInstallEFIFallbackLoader(t *testing.T) {
 		target,
 	)
 
-	if err := c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2"); err != nil {
+	if err := c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2", ""); err != nil {
 		t.Fatalf("InstallEFIFallbackLoader() error = %v", err)
 	}
 	if !hasCommandCall(cmd.calls, "chroot", c.rootDir, "/bin/bash", "-c", wantCmd) {
@@ -1080,7 +1080,7 @@ func TestInstallEFIFallbackLoaderUsesDebianBootloaderID(t *testing.T) {
 		target,
 	)
 
-	if err := c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2"); err != nil {
+	if err := c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2", ""); err != nil {
 		t.Fatalf("InstallEFIFallbackLoader() error = %v", err)
 	}
 	if !hasCommandCall(cmd.calls, "chroot", c.rootDir, "/bin/bash", "-c", wantCmd) {
@@ -1093,7 +1093,7 @@ func TestInstallEFIFallbackLoaderReportsChrootFailure(t *testing.T) {
 	c := newTestConfigurator(t, cmd)
 	cmd.setResult("chroot "+c.rootDir, []byte("grub missing"), fmt.Errorf("exit status 1"))
 
-	err := c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2")
+	err := c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2", "")
 	if err == nil {
 		t.Fatal("InstallEFIFallbackLoader() error = nil, want failure")
 	}
@@ -1113,7 +1113,7 @@ func TestInstallEFIFallbackLoaderRejectsUnsafeDiskDevice(t *testing.T) {
 			cmd := newMockCommander()
 			c := newTestConfigurator(t, cmd)
 
-			err := c.InstallEFIFallbackLoader(context.Background(), diskDev, "/dev/sda2")
+			err := c.InstallEFIFallbackLoader(context.Background(), diskDev, "/dev/sda2", "")
 			if err == nil {
 				t.Fatal("InstallEFIFallbackLoader() error = nil, want unsafe device error")
 			}
@@ -1154,7 +1154,7 @@ func TestInstallEFIFallbackLoaderUsesBundledAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2"); err != nil {
+	if err := c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2", ""); err != nil {
 		t.Fatalf("InstallEFIFallbackLoader() error = %v", err)
 	}
 	if hasCommandName(cmd.calls, "chroot") {
@@ -1200,7 +1200,7 @@ func TestInstallEFIFallbackLoaderWithBundledAssetRequiresTargetGrubConfig(t *tes
 	efiFallbackAssetDirectory = assetDir
 	t.Cleanup(func() { efiFallbackAssetDirectory = oldAssetDir })
 
-	err = c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2")
+	err = c.InstallEFIFallbackLoader(context.Background(), "/dev/sda", "/dev/sda2", "")
 	if err == nil {
 		t.Fatal("InstallEFIFallbackLoader() error = nil, want missing target grub config error")
 	}
@@ -1339,8 +1339,8 @@ func TestProvisionStepsContainEFIVars(t *testing.T) {
 	// disk mirroring steps (mirror-root, configure-mdadm, install-esp-sync, mirror EFI entry)
 	// configure-sriov and the partition layout sources (fetch-partition-layout,
 	// load-image-partition-layout) and write-provision-report.
-	if len(steps) != 59 {
-		t.Errorf("expected 59 provisioning steps, got %d", len(steps))
+	if len(steps) != 61 {
+		t.Errorf("expected 61 provisioning steps, got %d", len(steps))
 	}
 }
 
