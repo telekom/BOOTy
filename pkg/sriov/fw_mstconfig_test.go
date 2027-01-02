@@ -3,6 +3,7 @@ package sriov
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -275,6 +276,83 @@ func TestMstconfigDualPortWritesOnce(t *testing.T) {
 	}
 	if sets != 1 {
 		t.Fatalf("NV sets = %d, want 1: %q", sets, cmd.calls)
+	}
+}
+
+// TestMstconfigPerPortVFs: after a devlink write the adapter counts the VFs
+// per port. mstconfig then reads the limit of the port, and a change goes
+// back to the shared NUM_OF_VFS.
+func TestMstconfigPerPortVFs(t *testing.T) {
+	const table = "Configurations: Default Current Next Boot\n" +
+		"SRIOV_EN False(0) True(1) True(1)\nNUM_OF_VFS 0 8 8\nPF_NUM_OF_VF_VALID False(0) %s\nPF_NUM_OF_VF 0 %s\n"
+	pf := mlxPF("0000:3b:00.0", "p0")
+	for _, tc := range []struct {
+		valid, port, next, current, set string
+	}{
+		{"False(0) False(0)", "0 0", "8", "8", "NUM_OF_VFS=16"},
+		{"False(0) True(1)", "0 64", "64", "8", "PF_NUM_OF_VF_VALID=False NUM_OF_VFS=16"},
+		{"True(1) True(1)", "32 64", "64", "32", "PF_NUM_OF_VF_VALID=False NUM_OF_VFS=16"},
+	} {
+		cmd := &fakeCmd{out: map[string]string{queryCmd("mstconfig", pf.PCIAddress): fmt.Sprintf(table, tc.valid, tc.port)}}
+		m := NewMstconfig(cmd)
+		r, err := m.Read(context.Background(), pf, &FirmwareSettings{MaxVFs: ptr(16)})
+		if err != nil || intString(r.Values.MaxVFs) != tc.next || intString(r.Active.MaxVFs) != tc.current {
+			t.Fatalf("%+v: next %s current %s %v", tc, intString(r.Values.MaxVFs), intString(r.Active.MaxVFs), err)
+		}
+		if _, err := m.Apply(context.Background(), pf, &FirmwareSettings{MaxVFs: ptr(16)}); err != nil ||
+			cmd.calls[len(cmd.calls)-1] != "mstconfig -y -d 0000:3b:00.0 set "+tc.set {
+			t.Fatalf("%+v: %v %q", tc, err, cmd.calls)
+		}
+	}
+
+	// devlink turned the port off, which only the kernel shows: SR-IOV on
+	// goes back to the shared values and keeps the limit of the port.
+	cmd := &fakeCmd{out: map[string]string{queryCmd("mstconfig", pf.PCIAddress): fmt.Sprintf(table, "True(1) True(1)", "64 64")}}
+	m := NewMstconfig(cmd)
+	want := &FirmwareSettings{SRIOVEnabled: ptr(true)}
+	r, err := m.Read(context.Background(), pf, want)
+	if err != nil || *r.Values.SRIOVEnabled {
+		t.Fatalf("port off: %+v %v", r, err)
+	}
+	if _, err := m.Apply(context.Background(), pf, want); err != nil ||
+		cmd.calls[len(cmd.calls)-1] != "mstconfig -y -d 0000:3b:00.0 set SRIOV_EN=True PF_NUM_OF_VF_VALID=False NUM_OF_VFS=64" {
+		t.Fatalf("port on: %v %q", err, cmd.calls)
+	}
+	on := *pf
+	on.TotalVFs = 64
+	if r, err := m.Read(context.Background(), &on, want); err != nil || !*r.Values.SRIOVEnabled {
+		t.Fatalf("port is on: %+v %v", r, err)
+	}
+
+	// Stored as off through devlink, but not active yet: the kernel still
+	// shows the VFs. Without a value from devlink the kernel decides.
+	cmd.out[queryCmd("mstconfig", pf.PCIAddress)] = fmt.Sprintf(table, "True(1) True(1)", "64 64")
+	for stored, wantOn := range map[string]bool{"false": false, "true": true, "": true} {
+		m.portEnable = func(*PF) (string, error) { return stored, nil }
+		if r, err := m.Read(context.Background(), &on, want); err != nil || *r.Values.SRIOVEnabled != wantOn {
+			t.Fatalf("stored %q: %+v %v", stored, r, err)
+		}
+	}
+	m.portEnable = func(*PF) (string, error) { return "", errors.New("EIO") }
+	for _, enable := range []bool{true, false} {
+		if r, err := m.Read(context.Background(), &on, &FirmwareSettings{SRIOVEnabled: &enable}); err != nil || *r.Values.SRIOVEnabled == enable {
+			t.Fatalf("unreadable enable passes as %v: %v", enable, err)
+		}
+	}
+}
+
+// TestMstconfigSharedOff: SRIOV_EN off wins over the enable of a port, so a
+// profile with SR-IOV off passes without a write when devlink cannot be read.
+func TestMstconfigSharedOff(t *testing.T) {
+	pf := mlxPF("0000:3b:00.0", "p0")
+	cmd := &fakeCmd{out: map[string]string{queryCmd("mstconfig", pf.PCIAddress): "Configurations: Default Current Next Boot\n" +
+		"SRIOV_EN False(0) False(0) False(0)\nNUM_OF_VFS 0 8 8\nPF_NUM_OF_VF_VALID False(0) True(1) True(1)\nPF_NUM_OF_VF 0 64 64\n"}}
+	m := NewMstconfig(cmd)
+	m.portEnable = func(*PF) (string, error) { return "", errors.New("EIO") }
+	p := Profile{Name: "off", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{SRIOVEnabled: ptr(false)}}
+	res, _, err := runReconcile(t, &Config{Profiles: []Profile{p}}, []PF{*pf}, m)
+	if err != nil || res.Reboot || len(cmd.calls) != 1 {
+		t.Fatalf("%v reboot %v calls %q", err, res.Reboot, cmd.calls)
 	}
 }
 

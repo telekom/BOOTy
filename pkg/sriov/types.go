@@ -13,6 +13,9 @@ const (
 	EswitchSwitchdev = "switchdev"
 )
 
+// driverMlx5 is the driver of ConnectX-4 and later and of BlueField.
+const driverMlx5 = "mlx5_core"
+
 // Link types of a PF netdev, from /sys/class/net/<if>/type.
 const (
 	LinkTypeEthernet   = "eth"

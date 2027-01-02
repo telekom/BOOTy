@@ -188,7 +188,7 @@ func (d *runtimeDevice) guardInUse(ops RuntimeOps, uplinkVFDrivers []string) {
 	// mlx5_eswitch_enable toggles the hardware LAG around it
 	// (mlx5_lag_disable_change and mlx5_lag_enable_change, Linux 6.12), so
 	// the bond flaps.
-	if master := ops.Master(d.pf); countChange && d.pf.Driver == "mlx5_core" && master != "" {
+	if master := ops.Master(d.pf); countChange && d.pf.Driver == driverMlx5 && master != "" {
 		d.refused[SettingNumVFs] = fmt.Sprintf("mlx5 toggles the hardware LAG of the bonded uplink (master %s) for a VF count change, "+
 			"which would disrupt the ramdisk network: %s", master, reason)
 	}

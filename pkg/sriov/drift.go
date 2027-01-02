@@ -157,7 +157,7 @@ func itemStatus(it firmwareItem, storedThisBoot bool, note string) (status, deta
 	switch {
 	case it.stored != "" && it.stored != it.want:
 		return StatusDrift, ""
-	case it.active != "" && it.active != it.want && it.stored == it.want && storedThisBoot:
+	case it.active != it.want && it.stored == it.want && storedThisBoot: // also with an unknown active value
 		return StatusApplied, detailStoredThisBoot
 	case it.active != "" && it.active != it.want && it.stored == it.want:
 		return StatusPendingReset, "the stored value is not active: a firmware reset or power cycle is pending, or the BIOS blocks it"

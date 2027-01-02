@@ -31,7 +31,7 @@ func groupPorts(pfs []PF) {
 // drivers that depend on firmware or DDP features stay "unknown".
 func vfLAG(pf *PF) (capability Capability, reason string) {
 	switch pf.Driver {
-	case "mlx5_core":
+	case driverMlx5:
 		switch {
 		case pf.LinkType != "" && pf.LinkType != LinkTypeEthernet:
 			return CapUnsupported, "mlx5 VF LAG needs Ethernet ports"

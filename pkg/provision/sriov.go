@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/telekom/BOOTy/pkg/config"
@@ -21,9 +22,16 @@ type sriovRunner interface {
 
 // newSRIOVRunner builds the reconcile of configure-sriov. Tests replace it.
 var newSRIOVRunner = func(cfg *sriov.Config, log *slog.Logger) sriovRunner {
+	return sriovReconciler(cfg, log, discoverSRIOV)
+}
+
+// discoverSRIOV reports the PF ports of the host. Tests replace it.
+var discoverSRIOV = func() ([]sriov.PF, error) { return sriov.NewInspector().Discover() }
+
+func sriovReconciler(cfg *sriov.Config, log *slog.Logger, discover func() ([]sriov.PF, error)) *sriov.Reconciler {
 	return &sriov.Reconciler{
 		Config:   cfg,
-		Discover: sriov.NewInspector().Discover,
+		Discover: discover,
 		Backends: sriov.DefaultBackends(log),
 		Runtime:  kernelRuntime(),
 		Journal:  &sriov.Journal{Path: sriov.DefaultJournalPath},
@@ -151,4 +159,81 @@ func (o *Orchestrator) reportRebootRequired(ctx context.Context, msg string) {
 		case <-time.After(rebootRequiredRetry):
 		}
 	}
+}
+
+// kernelLockdown is the lockdown mode of the kernel. Tests replace it.
+var kernelLockdown = sriov.KernelLockdown
+
+// numVFsRunner builds the reconcile of NUM_VFS under lockdown. Tests replace it.
+var numVFsRunner = func(cfg *sriov.Config, log *slog.Logger, discover func() ([]sriov.PF, error)) sriovRunner {
+	return sriovReconciler(cfg, log, discover)
+}
+
+// raiseMaxVFs is NUM_VFS_MODE=raise under lockdown. Tests replace it.
+var raiseMaxVFs = func(ctx context.Context, log *slog.Logger, pfs []sriov.PF, n int) (bool, error) {
+	changed, err := sriov.RaiseMaxVFs(ctx, log, sriov.DefaultBackends(log), &sriov.Journal{Path: sriov.DefaultJournalPath}, pfs, n)
+	if err != nil {
+		return changed, fmt.Errorf("raise the VF limit: %w", err)
+	}
+	return changed, nil
+}
+
+// numVFsProfile is the name of the profile that stands for NUM_VFS.
+const numVFsProfile = "NUM_VFS"
+
+// setupMellanoxLockdown applies NUM_VFS while the kernel is locked down
+// (Secure Boot). mstconfig cannot work then, so NUM_VFS becomes a profile of
+// every ConnectX port and takes the way of configure-sriov: devlink when the
+// kernel and the NIC offer it, else the coded error nic-firmware-lockdown.
+// NUM_VFS_MODE=raise keeps its meaning: only the adapters of the legacy
+// step, only a higher limit, and SR-IOV stays on or off as it is.
+func (o *Orchestrator) setupMellanoxLockdown(ctx context.Context) (bool, error) {
+	n := o.cfg.Provision.Disk.NumVFs
+	if o.cfg.Provision.Firmware.NumVFsMode == config.NumVFsModeRaise {
+		if n <= 0 {
+			n = legacyMellanoxNumVFs
+		}
+		pfs, err := discoverSRIOV()
+		if err != nil {
+			return false, fmt.Errorf("discover ConnectX ports: %w", err)
+		}
+		pfs = slices.DeleteFunc(pfs, func(pf sriov.PF) bool {
+			return pf.VendorID != "15b3" || !legacyConnectXDeviceIDs["0x"+pf.DeviceID] || pf.LinkType != sriov.LinkTypeEthernet
+		})
+		return raiseMaxVFs(ctx, o.log, pfs, n)
+	}
+	if n <= 0 {
+		o.log.Info("mellanox SR-IOV setup disabled", "numVFs", n)
+		return false, nil
+	}
+	on := true
+	cfg := &sriov.Config{NICTools: o.cfg.Provision.SRIOV.NICTools, OnDrift: sriov.OnDriftApply, Profiles: []sriov.Profile{{
+		Name: numVFsProfile, Match: sriov.Match{VendorID: "15b3"},
+		Firmware: sriov.FirmwareSettings{SRIOVEnabled: &on, MaxVFs: &n},
+	}}}
+	res, err := numVFsRunner(cfg, o.log.With("component", "sriov"), discoverSRIOV).Run(ctx)
+	if res == nil {
+		return false, err
+	}
+	if err != nil && onlyPendingReset(res.Findings) {
+		// setup-mellanox never checked the active value. The handoff must
+		// reboot, because a kexec does not reset the NIC.
+		o.log.Warn("NUM_VFS is stored, but not active yet", "error", err)
+		return true, nil
+	}
+	return res.Reboot, err
+}
+
+// onlyPendingReset reports whether every finding that is not compliant
+// waits for a firmware reset.
+func onlyPendingReset(findings []sriov.Finding) bool {
+	pending := false
+	for i := range findings {
+		if findings[i].Status == sriov.StatusPendingReset {
+			pending = true
+		} else if !findings[i].Compliant() {
+			return false
+		}
+	}
+	return pending
 }

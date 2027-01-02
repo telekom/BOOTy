@@ -3,6 +3,7 @@ package sriov
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -21,7 +22,8 @@ type FirmwareBackend interface {
 	// Read returns the stored values of the settings that want sets.
 	Read(ctx context.Context, pf *PF, want *FirmwareSettings) (*FirmwareRead, error)
 	// Apply stores the settings that change sets. reboot is true when they
-	// take effect only after a firmware reset or a reboot.
+	// take effect only after a firmware reset or a reboot. With an error it
+	// is true when some settings can be stored already.
 	Apply(ctx context.Context, pf *PF, change *FirmwareSettings) (reboot bool, err error)
 }
 
@@ -91,48 +93,64 @@ type firmwareView struct {
 }
 
 // readFirmware reads every setting of want from the backends of the PF
-// port. The first backend with a value owns the setting.
+// port. The first backend with a value owns the setting, and a backend is
+// asked only while a setting has no owner.
 func readFirmware(ctx context.Context, backends []FirmwareBackend, pf *PF, want *FirmwareSettings, tools string) *firmwareView {
 	v := &firmwareView{stored: map[string]string{}, active: map[string]string{},
 		owner: map[string]FirmwareBackend{}, notes: map[string]string{}}
 	use, excluded := backendsFor(backends, pf, tools)
-	type result struct {
-		b    FirmwareBackend
-		read *FirmwareRead
-		err  error
-	}
-	results := make([]result, 0, len(use))
+	names := settingNames(want)
+	why := map[string][]string{}
 	for _, b := range use {
+		if len(v.owner) == len(names) {
+			break
+		}
 		read, err := b.Read(ctx, pf, want)
-		results = append(results, result{b, read, err})
+		for _, name := range names {
+			if _, owned := v.owner[name]; owned {
+				continue
+			}
+			if err != nil {
+				why[name] = append(why[name], fmt.Sprintf("%s read: %v", b.Name(), err))
+			} else if reason, ok := read.unsupported(name); ok {
+				why[name] = append(why[name], b.Name()+": "+reason)
+			} else if val := getSetting(&read.Values, name); val != "" {
+				v.stored[name], v.owner[name] = val, b
+				v.active[name] = getSetting(&read.Active, name)
+			} else {
+				why[name] = append(why[name], b.Name()+": no value")
+			}
+		}
 	}
-	for _, name := range settingNames(want) {
-		var why []string
-		for _, res := range results {
-			if res.err != nil {
-				why = append(why, fmt.Sprintf("%s read: %v", res.b.Name(), res.err))
-				continue
-			}
-			if reason, ok := res.read.unsupported(name); ok {
-				why = append(why, res.b.Name()+": "+reason)
-				continue
-			}
-			if val := getSetting(&res.read.Values, name); val != "" {
-				v.stored[name], v.owner[name] = val, res.b
-				v.active[name] = getSetting(&res.read.Active, name)
-				break
-			}
-			why = append(why, res.b.Name()+": no value")
+	for _, u := range lockedOut(backends, use, pf, want) {
+		why[u.Setting] = append(why[u.Setting], u.Reason)
+	}
+	for _, name := range names {
+		if _, ok := v.owner[name]; ok {
+			continue
 		}
-		if _, ok := v.owner[name]; !ok {
-			why = append(why, excluded...)
-			if len(why) == 0 {
-				why = append(why, noBackendReason(pf.Driver, name))
-			}
-			v.notes[name] = strings.Join(why, "; ")
+		reasons := slices.Concat(why[name], excluded)
+		if len(reasons) == 0 {
+			reasons = append(reasons, noBackendReason(pf.Driver, name))
 		}
+		v.notes[name] = strings.Join(reasons, "; ")
 	}
 	return v
+}
+
+// lockedOut returns the lockdown reason of the NV settings when NIC_TOOLS
+// leaves mstconfig out: the lockdown would block it too, so another NIC_TOOLS
+// does not help.
+func lockedOut(backends, use []FirmwareBackend, pf *PF, want *FirmwareSettings) []Unsupported {
+	isNV := func(b FirmwareBackend) bool {
+		_, ok := b.(*Mstconfig)
+		return ok && b.Supports(pf)
+	}
+	mode := KernelLockdown()
+	if mode == "" || !slices.ContainsFunc(backends, isNV) || slices.ContainsFunc(use, isNV) {
+		return nil
+	}
+	return lockedRead(want, mode).Unsupported
 }
 
 // Setting names in findings and Unsupported.

@@ -1,10 +1,12 @@
 package sriov
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -65,9 +67,10 @@ func (r *Reconciler) Run(ctx context.Context) (*Result, error) {
 	}
 	res.Findings = findings
 	conflicts := adapterConflicts(assignments)
+	blocked := r.lockdownBlocks(ctx, assignments, conflicts)
 	pending := map[string][]string{} // adapter: stored runtime-affecting settings
 	for _, a := range assignments {
-		fw, reboot := r.firmware(ctx, a, conflicts)
+		fw, reboot := r.firmware(ctx, a, conflicts, blocked)
 		res.Findings = append(res.Findings, fw...)
 		res.Reboot = res.Reboot || reboot
 		for i := range fw {
@@ -120,12 +123,40 @@ func appendOnce(list []string, s string) []string {
 	return append(list, s)
 }
 
+// lockdownBlocks reads every port before the first write and names a setting
+// that a profile with onDrift apply needs and that no backend can store, with
+// the reason; a conflict between profiles counts too. The run then fails
+// anyway, so BOOTy stores nothing at all instead of half of the profiles. It is
+// "" without a lockdown.
+func (r *Reconciler) lockdownBlocks(ctx context.Context, assignments []Assignment, conflicts map[string]string) string {
+	if KernelLockdown() == "" {
+		return ""
+	}
+	for _, a := range assignments {
+		if r.Config.DriftAction(a.Profile) != OnDriftApply {
+			continue
+		}
+		view := readFirmware(ctx, r.Backends, a.PF, &a.Profile.Firmware, r.Config.Tools())
+		findings := checkFirmware(a, view, conflicts, r.Journal)
+		for i := range findings {
+			f := &findings[i]
+			_, nv := view.owner[f.Setting].(*Mstconfig) // can read under some lockdowns, but never store
+			if f.Status == StatusFailed || !f.Compliant() && view.owner[f.Setting] == nil || f.Status == StatusDrift && nv {
+				return fmt.Sprintf("%s of %s cannot be: %s", f.Setting, a.PF.Interface,
+					cmp.Or(view.notes[f.Setting], f.Detail, ErrFirmwareLockdown.Error()))
+			}
+		}
+	}
+	return ""
+}
+
 // firmware reads, checks and, with onDrift apply, stores the firmware
 // settings of one PF port. Each drifted setting goes to the backend that
 // read it. The settings of an adapter are shared by its ports: after the
 // first port stores them, the next port reads the stored value and the
-// journal marks it as applied, so BOOTy writes once per adapter.
-func (r *Reconciler) firmware(ctx context.Context, a Assignment, conflicts map[string]string) (findings []Finding, reboot bool) {
+// journal marks it as applied, so BOOTy writes once per adapter. blocked is
+// the result of lockdownBlocks; nothing is stored when it is set.
+func (r *Reconciler) firmware(ctx context.Context, a Assignment, conflicts map[string]string, blocked string) (findings []Finding, reboot bool) {
 	want := &a.Profile.Firmware
 	if !hasFirmwareSettings(want) {
 		return nil, false
@@ -148,6 +179,10 @@ func (r *Reconciler) firmware(ctx context.Context, a Assignment, conflicts map[s
 		b, ok := view.owner[f.Setting]
 		if !ok {
 			f.Status, f.Detail = StatusFailed, "cannot apply: "+view.notes[f.Setting]
+			continue
+		}
+		if blocked != "" {
+			f.Status, f.Detail = StatusFailed, "not stored, because "+blocked
 			continue
 		}
 		if _, seen := byOwner[b]; !seen {
@@ -178,12 +213,12 @@ func (r *Reconciler) store(ctx context.Context, b FirmwareBackend, a Assignment,
 		for _, name := range drifted {
 			results[name] = [2]string{StatusFailed, fmt.Sprintf("%s apply: %v", b.Name(), err)}
 		}
-		return results, false
+		return results, needReboot && r.recordPartial(ctx, b, a, drifted)
 	}
 	after, err := b.Read(ctx, a.PF, want)
 	detail := "active now"
 	if needReboot {
-		detail = "takes effect after the reboot"
+		detail = "stored through " + b.Name() + ", takes effect after the reboot"
 	}
 	for _, name := range drifted {
 		wantValue := getSetting(want, name)
@@ -195,15 +230,92 @@ func (r *Reconciler) store(ctx context.Context, b FirmwareBackend, a Assignment,
 				b.Name(), getSetting(&after.Values, name))}
 		default:
 			if needReboot {
-				if jerr := r.Journal.Record(scopeKey(a.PF, name), name, wantValue); jerr != nil {
-					r.logger().Warn("SR-IOV journal", "error", jerr)
-				}
+				r.record(a.PF, name, wantValue)
 				reboot = true
 			}
 			results[name] = [2]string{StatusApplied, detail}
 		}
 	}
 	return results, reboot
+}
+
+// recordPartial records the settings that the NIC kept although the apply
+// failed, and reports whether there are any. They need the reboot too, and a
+// retry in this boot must not take them for a pending reset.
+func (r *Reconciler) recordPartial(ctx context.Context, b FirmwareBackend, a Assignment, drifted []string) (stored bool) {
+	want := &a.Profile.Firmware
+	after, err := b.Read(ctx, a.PF, want)
+	if err != nil {
+		return false
+	}
+	for _, name := range drifted {
+		if v := getSetting(want, name); getSetting(&after.Values, name) == v {
+			r.record(a.PF, name, v)
+			stored = true
+		}
+	}
+	return stored
+}
+
+func (r *Reconciler) record(pf *PF, name, value string) {
+	if err := r.Journal.Record(scopeKey(pf, name), name, value); err != nil {
+		r.logger().Warn("SR-IOV journal", "error", err)
+	}
+}
+
+// RaiseMaxVFs stores the VF limit n on every port whose stored limit is
+// lower (the active one, when no backend can read the stored one). It leaves
+// the SR-IOV enable as it is. Every port is read before the first write.
+// changed is also true when a write failed, and when an earlier run of this boot
+// stored the limit (journal), because the reboot is still missing. A port that
+// is on now but stored as off fails: that is what a lost write-back of an
+// earlier run looks like, and the installed OS would get no VFs.
+func RaiseMaxVFs(ctx context.Context, log *slog.Logger, backends []FirmwareBackend, journal *Journal, pfs []PF, n int) (changed bool, err error) {
+	on, want := true, &FirmwareSettings{MaxVFs: &n}
+	type target struct {
+		pf    *PF
+		owner FirmwareBackend
+	}
+	var targets []target
+	for i := range pfs {
+		pf := &pfs[i]
+		view := readFirmware(ctx, backends, pf, &FirmwareSettings{MaxVFs: &n, SRIOVEnabled: &on}, ToolsOpenSource)
+		if pf.SRIOVCapable && view.stored[SettingSRIOVEnabled] == "false" {
+			return changed, fmt.Errorf("SR-IOV of %s is on, but stored as off for the next reset, maybe after a failed change of the adapter; "+
+				"set it with NUM_VFS_MODE=set or a profile with sriovEnabled", pf.Interface)
+		}
+		current := pf.TotalVFs
+		if s := view.stored[SettingMaxVFs]; s != "" {
+			if current, err = strconv.Atoi(s); err != nil {
+				return changed, fmt.Errorf("VF limit of %s: %w", pf.Interface, err)
+			}
+		}
+		log.Info("VF limit of the ConnectX port", "interface", pf.Interface, "current", current, "target", n)
+		if current >= n {
+			changed = changed || journal.Has(scopeKey(pf, SettingMaxVFs), SettingMaxVFs, strconv.Itoa(current))
+			continue
+		}
+		owner := view.owner[SettingMaxVFs]
+		if owner == nil {
+			return changed, fmt.Errorf("VF limit of %s: %s", pf.Interface, view.notes[SettingMaxVFs])
+		}
+		targets = append(targets, target{pf, owner})
+	}
+	for _, t := range targets {
+		changed = true // also when Apply fails: it can have written
+		// Before the write: the entry counts only with the value in the NIC.
+		if err := journal.Record(scopeKey(t.pf, SettingMaxVFs), SettingMaxVFs, strconv.Itoa(n)); err != nil {
+			log.Warn("SR-IOV journal", "error", err)
+		}
+		if _, err := t.owner.Apply(ctx, t.pf, want); err != nil {
+			return changed, fmt.Errorf("VF limit of %s: %s: %w", t.pf.Interface, t.owner.Name(), err)
+		}
+		after := readFirmware(ctx, []FirmwareBackend{t.owner}, t.pf, want, ToolsOpenSource)
+		if got := after.stored[SettingMaxVFs]; got != strconv.Itoa(n) {
+			return changed, fmt.Errorf("VF limit of %s: stored %q after the set of %d", t.pf.Interface, got, n)
+		}
+	}
+	return changed, nil
 }
 
 func (r *Reconciler) logger() *slog.Logger {

@@ -895,14 +895,14 @@ func (o *Orchestrator) setupMellanox(ctx context.Context) error {
 	if o.cfg.Provision.Firmware.NumVFsMode == config.NumVFsModeRaise {
 		setup = o.config.setupMellanoxLegacy
 	}
+	if kernelLockdown() != "" {
+		setup = func(ctx context.Context, _ int) (bool, error) { return o.setupMellanoxLockdown(ctx) }
+	}
 	changed, err := setup(ctx, o.cfg.Provision.Disk.NumVFs)
-	if err != nil {
-		return err
-	}
-	if changed {
-		o.firmwareChanged = true
-	}
-	return nil
+	// Also with an error: a retry in the same boot can find everything
+	// stored, and the handoff must still reboot.
+	o.firmwareChanged = o.firmwareChanged || changed
+	return err
 }
 
 // logNICFirmware logs the firmware version of every NIC, like the

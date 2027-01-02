@@ -105,7 +105,7 @@ func TestDevlinkParamsRead(t *testing.T) {
 		reasons[u.Setting] = u.Reason
 	}
 	for setting, want := range map[string]string{
-		SettingMaxVFs: "VF limit", SettingLinkType: "link type", SettingFWLLDPAgent: "private flag", "nvConfig.X": "NV config",
+		SettingMaxVFs: "no devlink parameter total_vfs", SettingLinkType: "link type", SettingFWLLDPAgent: "private flag", "nvConfig.X": "NV config",
 		"devlinkParams.enable_roce": "not stored in the NIC (modes [driverinit])",
 		"devlinkParams.missing":     "driver bnxt_en has no devlink parameter missing",
 	} {
@@ -180,7 +180,7 @@ func TestBroadcomReconcile(t *testing.T) {
 	}
 	p.Firmware = FirmwareSettings{MaxVFs: ptr(64)}
 	_, _, err = runReconcile(t, &Config{Profiles: []Profile{p}}, []PF{pf}, f.backend())
-	if err == nil || !strings.Contains(err.Error(), "no generic devlink parameter for the VF limit") {
+	if err == nil || !strings.Contains(err.Error(), "driver bnxt_en has no devlink parameter total_vfs") {
 		t.Fatalf("maxVFs: %v", err)
 	}
 }
@@ -331,7 +331,7 @@ func TestDefaultBackends(t *testing.T) {
 	for _, b := range backends {
 		names = append(names, b.Name())
 	}
-	if strings.Join(names, ",") != "devlink,mstconfig,mlxconfig,ethtool" {
+	if strings.Join(names, ",") != "mstconfig,mlxconfig,devlink,ethtool" {
 		t.Fatalf("backends %v", names)
 	}
 }

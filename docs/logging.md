@@ -563,7 +563,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `step made no progress within its budget, stopping the watchdog keepalive; the hardware resets the host`: `budget`, `code`, `idle`, `reset_within`, `step`
 
-### WARN (410 messages)
+### WARN (412 messages)
 
 #### WARN `.`
 
@@ -923,6 +923,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `Firmware collection failed, continuing`: `error`
 - `Firmware validation`: `message`, `name`, `status`
 - `Hardware inventory collection failed`: `error`
+- `NUM_VFS is stored, but not active yet`: `error`
 - `No EFI partition found`: `error`
 - `SR-IOV firmware changed: rebooting into the ramdisk to verify the runtime settings`: `status`
 - `SR-IOV inventory after configure-sriov failed`: `error`
@@ -1043,6 +1044,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `SR-IOV drift`: `detail`, `got`, `interface`, `level`, `onDrift`, `profile`, `setting`, `status`, `want`
 - `SR-IOV journal`: `error`
 - `SR-IOV runtime check deferred to a verify reboot`: `detail`, `interface`, `profile`
+- `cannot read the stored SR-IOV enable of the port, treating it as drift`: `error`, `interface`
 
 #### WARN `pkg/telemetry`
 
@@ -1068,7 +1070,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `progress resumed, petting the watchdog again`: `step`
 - `watchdog keepalive failed`: `error`
 
-### INFO (502 messages)
+### INFO (504 messages)
 
 #### INFO `.`
 
@@ -1649,6 +1651,8 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `SR-IOV compliance`: `compliant`, `failed`, `findings`, `reboot`
 - `SR-IOV setting`: `detail`, `got`, `interface`, `level`, `profile`, `setting`, `status`, `want`
+- `VF limit of the ConnectX port`: `current`, `interface`, `target`
+- `VF settings of the adapter before the change`: `detail`, `interface`
 - `sock_diag unavailable, the SR-IOV in-use check uses the network config and the routes`: `error`, `interface`
 
 #### INFO `pkg/telemetry`
