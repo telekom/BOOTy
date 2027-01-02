@@ -389,7 +389,8 @@ Limits:
 - **Container images, `emptyDir` volumes and all other local data are not kept.** The
   kubelet pulls the images again. The old data stays in the other slot until the next
   upgrade erases it.
-- The upgrade fails when one of the other files or directories in the table is a link.
+- BOOTy refuses the upgrade before it changes a slot (`BOOTY-OS-018`) when one of the
+  other files or directories in the table, `/etc/kubernetes` or `/etc/ssh` is a link.
 - An image made from a node must not contain `kubelet.conf` and `/etc/kubernetes/pki/ca.crt`:
   BOOTy does not remove them when the new slot must join, and `kubeadm join` refuses them.
 - Static pod manifests (`/etc/kubernetes/manifests`) are not copied. They must be in the
@@ -399,7 +400,10 @@ Limits:
 - The new image must work with the kubelet configuration of the old one. An upgrade to
   another Kubernetes minor version needs the steps of `kubeadm upgrade node`, which
   BOOTy does not run.
-- This is for worker nodes. BOOTy does not copy the etcd data of a control plane node.
+- This is for worker nodes. BOOTy does not copy the etcd data and the static pods of a
+  control plane node, and refuses its upgrade before it changes a slot
+  (`BOOTY-OS-018`): when the active slot has `etcd.yaml` or `kube-apiserver.yaml` in
+  `/etc/kubernetes/manifests`, or `/var/lib/etcd/member`. Replace such a node instead.
 
 ### Repair of a Replaced grub.cfg
 

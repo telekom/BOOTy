@@ -4,6 +4,7 @@ package provision
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -121,21 +122,75 @@ func TestKeepABNodeIdentityRefusesLinks(t *testing.T) {
 	for _, tc := range []struct{ name, link, target string }{
 		{"directory outside the slot", "var/lib/kubelet", outside},
 		{"machine ID", "etc/machine-id", "../var/lib/dbus/machine-id"},
+		{"Kubernetes directory outside the slot", "etc/kubernetes", filepath.Join(outside, "missing")},
+		{"Kubernetes directory in the slot", "etc/kubernetes", "../var/lib/dbus"},
+		{"SSH directory", "etc/ssh", outside},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, active := newTestConfigurator(t, newMockCommander()), t.TempDir()
+			o, active := newKeepNodeOrchestrator(t)
+			c := o.config
 			mustMkdir(t, filepath.Join(active, "var/lib/dbus"), 0o755)
-			mustMkdir(t, filepath.Join(active, "etc/kubernetes"), 0o755)
+			mustMkdir(t, filepath.Join(active, "etc"), 0o755)
 			writeFile(t, filepath.Join(active, "var/lib/dbus/machine-id"), "x")
-			writeFile(t, filepath.Join(active, abKubeletConfig), "x")
+			if tc.link != "etc/kubernetes" {
+				mustMkdir(t, filepath.Join(active, "etc/kubernetes"), 0o755)
+				writeFile(t, filepath.Join(active, abKubeletConfig), "x")
+			}
 			if err := os.Symlink(tc.target, filepath.Join(active, tc.link)); err != nil {
 				t.Fatal(err)
 			}
-			if err := c.copyNodeIdentity(context.Background(), active); err == nil {
-				t.Fatal("no error")
-			}
+			requireNodeNotKept(t, o.checkABNodeIdentity(context.Background()))
+			requireNodeNotKept(t, c.copyNodeIdentity(context.Background(), active))
 			if _, err := os.Lstat(filepath.Join(c.rootDir, abNodeJoined)); !os.IsNotExist(err) {
 				t.Fatalf("marker of a joined node: %v", err)
+			}
+		})
+	}
+}
+
+func newKeepNodeOrchestrator(t *testing.T) (o *Orchestrator, active string) {
+	t.Helper()
+	cfg := abSecureBootConfig(true)
+	cfg.Provision.AB.Confirm = config.ABConfirmNodeReady
+	o = newTestOrchestrator(t, cfg, &mockProvider{})
+	o.targetDisk, active = "/dev/sda", t.TempDir()
+	fakeMounts(t, map[string]string{"/dev/sda2": active})
+	return o, active
+}
+
+func requireNodeNotKept(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, errNodeNotKept) || !isPermanent(err) || codeFor("stream-image", err) != "BOOTY-OS-018" {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+}
+
+// The new slot of a control plane node would have no etcd and no API server,
+// but could be confirmed.
+func TestCheckABNodeIdentityRefusesControlPlane(t *testing.T) {
+	for _, tc := range []struct {
+		name, file string
+		off        bool
+		refused    bool
+	}{
+		{name: "worker", file: "etc/kubernetes/manifests/proxy.yaml"},
+		{name: "etcd", file: "etc/kubernetes/manifests/etcd.yaml", refused: true},
+		{name: "API server with an external etcd", file: "etc/kubernetes/manifests/kube-apiserver.yaml", refused: true},
+		{name: "etcd data", file: "var/lib/etcd/member/wal/0.wal", refused: true},
+		{name: "etcd without AB_CONFIRM", file: "etc/kubernetes/manifests/etcd.yaml", off: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, active := newKeepNodeOrchestrator(t)
+			if tc.off {
+				o.cfg.Provision.AB.Confirm = ""
+			}
+			mustMkdir(t, filepath.Dir(filepath.Join(active, tc.file)), 0o755)
+			writeFile(t, filepath.Join(active, tc.file), "x")
+			err := o.checkABNodeIdentity(context.Background())
+			if tc.refused {
+				requireNodeNotKept(t, err)
+			} else if err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

@@ -244,6 +244,15 @@ func TestABConfirmVM(t *testing.T) {
 	boot("first boot", "A", "1", abconfirm.PhaseConfirmed, "")
 	join() // cloud-init replaces the host key in the first boot
 
+	const etcd = "etc/kubernetes/manifests/etcd.yaml"
+	withDiskPartition(t, m.disk, dir, "ext4", func(root string) { writeImageFile(t, root, etcd, nil) })
+	m.refuseUpgrade("a control plane node", v1, "BOOTY-OS-018", upgrade("a", "again"))
+	withDiskPartition(t, m.disk, dir, "ext4", func(root string) {
+		if err := os.Remove(filepath.Join(root, etcd)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	m.installAB("upgrade a to b", v2, upgrade("a", "u1"))
 	boot("slot b becomes permanent", "B", "2", abconfirm.PhaseConfirmed, "u1")
 	boot("firmware boot after the confirmation", "B", "2", abconfirm.PhaseConfirmed, "u1")

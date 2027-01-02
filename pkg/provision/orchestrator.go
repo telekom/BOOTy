@@ -2105,6 +2105,9 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 	if err := o.validateABPreserveExistingLayout(ctx); err != nil {
 		return err
 	}
+	if err := o.checkABNodeIdentity(ctx); err != nil {
+		return err
+	}
 	if err := o.requireABSecureBootUpgrade(ctx); err != nil {
 		return err
 	}
