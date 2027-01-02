@@ -233,6 +233,12 @@ func (s *session) start(req *ssh.Request) error {
 	}
 	s.cmd = cmd
 	done := s.copyIO(in)
+	// Before the goroutine closes the channel: the client of a short command
+	// gets EOF instead of the output when the reply comes too late.
+	if req.WantReply {
+		_ = req.Reply(true, nil)
+		req.WantReply = false
+	}
 	go func() {
 		_ = cmd.Wait()
 		done()
