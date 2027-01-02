@@ -556,6 +556,11 @@ read-only root. An image `/etc` or `/etc/fstab` that is an absolute symlink or
 a symlink out of the root fails in `write-fstab`. This also applies to A/B
 mode.
 
+The new root partition has another PARTUUID than the one of the image. So BOOTy
+clears `GRUB_FORCE_PARTUUID`, which Ubuntu images of some clouds set, in
+`/etc/default/grub.d/99-booty-partuuid.cfg`. An image without `update-grub` must not
+name its own partition in `grub.cfg`.
+
 With Secure Boot off, BOOTy writes only the image root into the layout; the ESP
 of the image is not copied. `install-efi-fallback` puts BOOTy's removable fallback loader
 (`EFI/BOOT/BOOTX64.EFI` or `BOOTAA64.EFI`, with a `grub.cfg` that loads the

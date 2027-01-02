@@ -3710,7 +3710,24 @@ func (o *Orchestrator) configureGRUB(ctx context.Context) error {
 	if err := o.replaceABSlotUUID(ctx); err != nil {
 		return err
 	}
+	if err := o.clearForcePartUUID(); err != nil {
+		return err
+	}
 	return o.config.ConfigureGRUB(ctx, o.cfg)
+}
+
+// clearForcePartUUID keeps the root partition of the image out of grub.cfg in
+// the modes that copy the root into a partition of BOOTy.
+func (o *Orchestrator) clearForcePartUUID() error {
+	if !o.isABImageMode() && o.cfg.Provision.Disk.PartitionLayout == nil {
+		return nil
+	}
+	root := o.config.rootDir
+	if err := writeTargetRootFile(root, filepath.Join(root, "etc", "default", "grub.d", "99-booty-partuuid.cfg"),
+		[]byte("# Written by BOOTy: the root is not on the partition of the image.\n"+noForcePartUUID)); err != nil {
+		return fmt.Errorf("write grub partition config: %w", err)
+	}
+	return nil
 }
 
 // installEFIFallbackLoader installs the removable loader on an ESP that
