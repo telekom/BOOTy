@@ -476,6 +476,7 @@ func TestMlx5SameSettingTwice(t *testing.T) {
 	other.Name, other.Match = "other", nv.Match
 	other.Firmware.DevlinkParams = []Setting{{"cqe_compress_type", "aggressive"}}
 	check := func(t *testing.T) {
+		t.Helper()
 		for want, profiles := range map[string][]Profile{
 			"are the same setting of 0000:3b:00; keep one of them": {both},
 			"nvConfig.CQE_COMPRESSION (profile nv)":                {nv, raw},
@@ -491,6 +492,43 @@ func TestMlx5SameSettingTwice(t *testing.T) {
 	t.Run("no lockdown", check)
 	lockKernel(t)
 	t.Run("lockdown", check)
+}
+
+// TestMlx5CQEResume: devlink shows no active value, so after a store in this
+// boot only the journal knows that the reboot is missing.
+func TestMlx5CQEResume(t *testing.T) {
+	lockKernel(t)
+	n, j := newMlx5NIC(), &Journal{}
+	p0, _ := mlx5Ports()
+	p := Profile{Name: "p", Match: Match{VendorID: "15b3"}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{
+		NVConfig: []Setting{{"CQE_COMPRESSION", "1"}}}}
+	for run := range 2 {
+		res, _, err := runReconcileJournal(t, &Config{Profiles: []Profile{p}}, []PF{p0}, j, n.backend())
+		if err != nil || !res.Reboot || len(n.sets) != 1 {
+			t.Fatalf("run %d: %v reboot %v sets %v", run, err, res.Reboot, n.sets)
+		}
+	}
+	// The next boot has no journal: the stored value is active.
+	if res, _, err := runReconcile(t, &Config{Profiles: []Profile{p}}, []PF{p0}, n.backend()); err != nil || res.Reboot {
+		t.Fatalf("next boot: %v reboot %v", err, res.Reboot)
+	}
+}
+
+// TestLockdownBlocksReadableNV: mstconfig can sometimes read under lockdown,
+// but not store. Its setting stops the run before devlink stores another one.
+func TestLockdownBlocksReadableNV(t *testing.T) {
+	lockKernel(t)
+	n := newMlx5NIC()
+	p0, p1 := mlx5Ports()
+	p1.LinkType = "eth"
+	cmd := &fakeCmd{out: map[string]string{queryCmd("mstconfig", p1.PCIAddress): "Configurations: Default Current Next Boot\n" +
+		"LINK_TYPE_P2 ETH(2) ETH(2) ETH(2)\n"}}
+	vfs := Profile{Name: "vfs", Match: Match{Interface: p0.Interface}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{MaxVFs: ptr(64)}}
+	link := Profile{Name: "link", Match: Match{Interface: p1.Interface}, OnDrift: OnDriftApply, Firmware: FirmwareSettings{LinkType: "ib"}}
+	res, _, err := runReconcile(t, &Config{Profiles: []Profile{vfs, link}}, []PF{p0, p1}, n.backend(), NewMstconfig(cmd))
+	if err == nil || !strings.Contains(err.Error(), lockdownCode) || res.Reboot || len(n.sets) != 0 || len(cmd.calls) == 0 {
+		t.Fatalf("%v sets %v calls %v", err, n.sets, cmd.calls)
+	}
 }
 
 // TestRaiseResume: a new run in the same boot finds the raised limit stored,

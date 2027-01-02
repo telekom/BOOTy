@@ -125,8 +125,9 @@ func appendOnce(list []string, s string) []string {
 
 // lockdownBlocks reads every port before the first write and names a setting
 // that a profile with onDrift apply needs and that no backend can store, with
-// the reason; a conflict between profiles counts too. The run then fails anyway, so BOOTy stores nothing at all instead
-// of half of the profiles. It is "" without a lockdown.
+// the reason; a conflict between profiles counts too. The run then fails
+// anyway, so BOOTy stores nothing at all instead of half of the profiles. It is
+// "" without a lockdown.
 func (r *Reconciler) lockdownBlocks(ctx context.Context, assignments []Assignment, conflicts map[string]string) string {
 	if KernelLockdown() == "" {
 		return ""
@@ -139,8 +140,10 @@ func (r *Reconciler) lockdownBlocks(ctx context.Context, assignments []Assignmen
 		findings := checkFirmware(a, view, conflicts, r.Journal)
 		for i := range findings {
 			f := &findings[i]
-			if f.Status == StatusFailed || !f.Compliant() && view.owner[f.Setting] == nil {
-				return fmt.Sprintf("%s of %s cannot be: %s", f.Setting, a.PF.Interface, cmp.Or(view.notes[f.Setting], f.Detail))
+			_, nv := view.owner[f.Setting].(*Mstconfig) // can read under some lockdowns, but never store
+			if f.Status == StatusFailed || !f.Compliant() && view.owner[f.Setting] == nil || f.Status == StatusDrift && nv {
+				return fmt.Sprintf("%s of %s cannot be: %s", f.Setting, a.PF.Interface,
+					cmp.Or(view.notes[f.Setting], f.Detail, ErrFirmwareLockdown.Error()))
 			}
 		}
 	}
@@ -264,9 +267,9 @@ func (r *Reconciler) record(pf *PF, name, value string) {
 // lower (the active one, when no backend can read the stored one). It leaves
 // the SR-IOV enable as it is. Every port is read before the first write.
 // changed is also true when a write failed, and when an earlier run of this boot
-// stored the limit (journal), because the reboot is still missing. A port that is on now but stored
-// as off fails: that is what a lost write-back of an earlier run looks like,
-// and the installed OS would get no VFs.
+// stored the limit (journal), because the reboot is still missing. A port that
+// is on now but stored as off fails: that is what a lost write-back of an
+// earlier run looks like, and the installed OS would get no VFs.
 func RaiseMaxVFs(ctx context.Context, log *slog.Logger, backends []FirmwareBackend, journal *Journal, pfs []PF, n int) (changed bool, err error) {
 	on, want := true, &FirmwareSettings{MaxVFs: &n}
 	type target struct {

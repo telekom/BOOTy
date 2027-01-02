@@ -16,7 +16,9 @@ section: Behaviour changes in all modes
   `sriovEnabled` and `maxVFs`. `nvConfig` `CQE_COMPRESSION` and `devlinkParams`
   `cqe_compress_type` are the same setting of the adapter: a profile with both, or
   two profiles for the ports of one adapter, fail, also with equal values; keep
-  one of them.
+  one of them. Ports of one adapter must also not ask for different
+  `cqe_compress_type` values. A conflict counts also when one of the profiles has
+  `onDrift: warn`.
 - Without Secure Boot, BOOTy still uses `mstconfig` first, and now understands
   an adapter with values per port. On Linux 6.18 or later it reads the enable of
   such a port through devlink (#1032).
