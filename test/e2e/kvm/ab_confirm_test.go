@@ -19,6 +19,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -136,6 +138,51 @@ users:
 `, listener.Addr().(*net.TCPAddr).Port, b64("CERTIFICATE", serverCert), b64("CERTIFICATE", cert("system:node:ab-node")), b64("PRIVATE KEY", der)))
 }
 
+// checkReported starts the firmware, cuts the power when the service reported
+// phase, and returns the report of the check script.
+func (m *modSignVM) checkReported(api *fakeAPI, name, slot, version string, phase abconfirm.Phase, id string) string {
+	t := m.t
+	t.Helper()
+	t.Logf("=== %s", name)
+	done := fmt.Sprintf("reported the slot slot=%s phase=%s", strings.ToLower(slot), phase)
+	out := runQEMUCutAt(t, name, m.args("-net", "nic,model=virtio", "-net", "user"), 8*time.Minute, done, "returning to the previous slot", "booty-ab-confirm failed")
+	if !strings.Contains(out, done) {
+		t.Fatalf("%s: no report %q:\n%s", name, done, readableSerial([]byte(out)))
+	}
+	if got := api.last(); got.Phase != phase || got.Slot != strings.ToLower(slot) || got.UpgradeID != id || got.BootID == "" {
+		t.Fatalf("%s: report = %+v", name, got)
+	}
+	report := modCheckReport(t, name, []byte(out))
+	requireLine(t, report, "SLOT=BOOTY-ROOT-"+slot)
+	requireLine(t, report, "VERSION="+version)
+	return report
+}
+
+// refuseUpgrade runs an upgrade that must end with code before the write.
+func (m *modSignVM) refuseUpgrade(name, gzImage, code string, vars map[string]string) {
+	m.t.Helper()
+	out := runQEMUUntilReset(m.t, name, m.isoArgs(gzImage, vars), 6*time.Minute, code)
+	if !bytes.Contains(out, []byte(code)) || bytes.Contains(out, []byte("streaming source partition to A/B target")) {
+		m.t.Fatalf("%s was not refused before the write:\n%s", name, tail(out, 4000))
+	}
+}
+
+// prepareConfirmImages makes the images of prepareABImages with a kubeconfig.
+func prepareConfirmImages(t *testing.T, dir string, kubeconfig []byte, extra func(root string)) (v1, v2 string) {
+	t.Helper()
+	return prepareABImages(t, requireModSignHost(t), dir, func(root string) {
+		writeImageFile(t, root, "etc/kubernetes/kubelet.conf", kubeconfig)
+		writeImageFile(t, root, "etc/systemd/network/10-e2e.network", []byte("[Match]\nName=e*\n[Network]\nDHCP=yes\n"))
+	}, extra)
+}
+
+func confirmedUpgrade(active, id string) map[string]string {
+	return map[string]string{
+		"AB_PRESERVE_EXISTING": "true", "AB_ACTIVE_SLOT": active, "AB_CONFIRM": "node-ready", "AB_UPGRADE_ID": id,
+		"AB_CONFIRM_STABLE_SECONDS": "15", "AB_CONFIRM_TIMEOUT_SECONDS": "150",
+	}
+}
+
 // TestABConfirmVM covers AB_CONFIRM=node-ready on a host that the firmware
 // boots with Secure Boot on and off: a healthy slot becomes permanent, and the
 // power cut follows directly. An unhealthy slot and one without an API server
@@ -143,53 +190,26 @@ users:
 // is refused.
 func TestABConfirmVM(t *testing.T) {
 	dir := t.TempDir()
-	osImage := requireModSignHost(t)
 	api, kubeconfig := startFakeAPI(t)
-	v1, v2 := prepareABImages(t, osImage, dir, func(root string) {
-		writeImageFile(t, root, "etc/kubernetes/kubelet.conf", kubeconfig)
-		writeImageFile(t, root, "etc/systemd/network/10-e2e.network", []byte("[Match]\nName=e*\n[Network]\nDHCP=yes\n"))
-	})
+	v1, v2 := prepareConfirmImages(t, dir, kubeconfig, func(string) {})
 	m := newABSecureBootVM(t, dir)
 
-	upgrade := func(active, id string) map[string]string {
-		return map[string]string{
-			"AB_PRESERVE_EXISTING": "true", "AB_ACTIVE_SLOT": active, "AB_CONFIRM": "node-ready", "AB_UPGRADE_ID": id,
-			"AB_CONFIRM_STABLE_SECONDS": "15", "AB_CONFIRM_TIMEOUT_SECONDS": "150",
-		}
-	}
-	// boot starts the firmware and cuts the power when the service reported
-	// phase, or runs until the service rebooted ("").
+	upgrade := confirmedUpgrade
+	// boot is checkReported, or runs until the service rebooted ("").
 	boot := func(name, slot, version string, phase abconfirm.Phase, id string) {
 		t.Helper()
+		if phase != "" {
+			m.checkReported(api, name, slot, version, phase, id)
+			return
+		}
 		t.Logf("=== %s", name)
-		args := m.args("-net", "nic,model=virtio", "-net", "user")
-		var out string
-		if phase == "" {
-			out = string(runMirrorQEMU(t, name, args, 8*time.Minute))
-			if !strings.Contains(out, "the running slot is on trial") || !strings.Contains(out, "reboot: Restarting system") {
-				t.Fatalf("%s: the service did not reboot", name)
-			}
-		} else {
-			done := fmt.Sprintf("reported the slot slot=%s phase=%s", strings.ToLower(slot), phase)
-			out = runQEMUCutAt(t, name, args, 8*time.Minute, done, "returning to the previous slot", "booty-ab-confirm failed")
-			if !strings.Contains(out, done) {
-				t.Fatalf("%s: no report %q:\n%s", name, done, readableSerial([]byte(out)))
-			}
-			if got := api.last(); got.Phase != phase || got.Slot != strings.ToLower(slot) || got.UpgradeID != id || got.BootID == "" {
-				t.Fatalf("%s: report = %+v", name, got)
-			}
+		out := string(runMirrorQEMU(t, name, m.args("-net", "nic,model=virtio", "-net", "user"), 8*time.Minute))
+		if !strings.Contains(out, "the running slot is on trial") || !strings.Contains(out, "reboot: Restarting system") {
+			t.Fatalf("%s: the service did not reboot", name)
 		}
 		report := modCheckReport(t, name, []byte(out))
 		requireLine(t, report, "SLOT=BOOTY-ROOT-"+slot)
 		requireLine(t, report, "VERSION="+version)
-	}
-	refused := func(name, active string) {
-		t.Helper()
-		const code = "BOOTY-EFI-018"
-		out := runQEMUUntilReset(t, name, m.isoArgs(v1, upgrade(active, "again")), 6*time.Minute, code)
-		if !bytes.Contains(out, []byte(code)) || bytes.Contains(out, []byte("streaming source partition to A/B target")) {
-			t.Fatalf("%s was not refused before the write:\n%s", name, tail(out, 4000))
-		}
 	}
 
 	m.installAB("install", v1, map[string]string{"AB_CONFIRM": "node-ready"})
@@ -198,7 +218,7 @@ func TestABConfirmVM(t *testing.T) {
 	m.installAB("upgrade a to b", v2, upgrade("a", "u1"))
 	boot("slot b becomes permanent", "B", "2", abconfirm.PhaseConfirmed, "u1")
 	boot("firmware boot after the confirmation", "B", "2", abconfirm.PhaseConfirmed, "u1")
-	refused("the medium of the finished upgrade again", "a")
+	m.refuseUpgrade("the medium of the finished upgrade again", v1, "BOOTY-EFI-018", upgrade("a", "again"))
 	boot("firmware boot after the refusal", "B", "2", abconfirm.PhaseConfirmed, "u1")
 
 	api.set("not ready")
@@ -257,10 +277,79 @@ func TestABConfirmOldHostVM(t *testing.T) {
 	}
 	boot("return to slot a", "A", "1")
 
-	const code = "BOOTY-EFI-018"
-	out = runQEMUUntilReset(t, "upgrade with activeSlot b", m.isoArgs(v2, upgrade("b", "u2")), 6*time.Minute, code)
-	if !bytes.Contains(out, []byte(code)) || bytes.Contains(out, []byte("streaming source partition to A/B target")) {
-		t.Fatalf("the upgrade was not refused before the write:\n%s", tail(out, 4000))
-	}
+	m.refuseUpgrade("upgrade with activeSlot b", v2, "BOOTY-EFI-018", upgrade("b", "u2"))
 	boot("slot a after the refusal", "A", "1")
+}
+
+// TestABConfirmUnsignedLoaderVM covers AB_CONFIRM=node-ready with the loader of
+// BOOTy: the ESP of the image has no directory of its vendor, but the signed GRUB in
+// EFI/BOOT, like after grub-install --removable. Then the host gets what a
+// grub-install in the installed system writes.
+func TestABConfirmUnsignedLoaderVM(t *testing.T) {
+	dir := t.TempDir()
+	api, kubeconfig := startFakeAPI(t)
+	signed := map[string][]byte{}
+	v1, v2 := prepareConfirmImages(t, dir, kubeconfig, func(root string) {
+		loop := strings.TrimSuffix(strings.TrimSpace(string(runOutput(t, "find the image", "findmnt", "-no", "SOURCE", root))), "p1")
+		esp := filepath.Join(dir, "mnt-esp")
+		if err := os.MkdirAll(esp, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run(t, "mount the ESP of the image", "mount", loop+"p15", esp)
+		for _, name := range []string{"shimx64.efi", "grubx64.efi"} {
+			data, err := os.ReadFile(filepath.Join(esp, "EFI/ubuntu", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			signed["EFI/ubuntu/"+name] = data
+		}
+		if err := os.RemoveAll(filepath.Join(esp, "EFI/ubuntu")); err != nil {
+			t.Fatal(err)
+		}
+		writeImageFile(t, esp, "EFI/BOOT/grubx64.efi", signed["EFI/ubuntu/grubx64.efi"])
+		run(t, "unmount the ESP of the image", "umount", esp)
+	})
+	m := newABSecureBootVM(t, dir)
+	setSecureBoot(t, m.vars, false)
+
+	m.installAB("install", v1, map[string]string{"AB_CONFIRM": "node-ready", "AB_CONFIRM_STABLE_SECONDS": "15", "DISABLE_KEXEC": "true"})
+	withDiskPartition(t, m.disk, dir, "vfat", func(esp string) {
+		if _, err := os.Stat(filepath.Join(esp, "EFI/BOOT/grubx64.efi")); !os.IsNotExist(err) {
+			t.Fatalf("the GRUB of the image is still in EFI/BOOT: %v", err)
+		}
+		// The check in docs/ab-partitioning.md that finds the loader of BOOTy.
+		loader, err := os.ReadFile(filepath.Join(esp, "EFI/BOOT/BOOTX64.EFI"))
+		if err != nil || !bytes.Contains(loader, []byte("set=esp --file /EFI/BOOT/grub.cfg")) {
+			t.Fatalf("EFI/BOOT/BOOTX64.EFI is not the loader of BOOTy: %v", err)
+		}
+	})
+	m.checkReported(api, "first boot", "A", "1", abconfirm.PhaseConfirmed, "")
+
+	const confirmed = "reported the slot slot=b phase=confirmed"
+	out := runQEMUCutAt(t, "upgrade a to b", m.isoArgs(v2, confirmedUpgrade("a", "u1")), 15*time.Minute,
+		confirmed, "returning to the previous slot", "provisioning step failed")
+	if !strings.Contains(out, confirmed) {
+		t.Fatalf("slot b was not confirmed:\n%s", readableSerial([]byte(out)))
+	}
+	report := m.checkReported(api, "firmware boot after the confirmation", "B", "2", abconfirm.PhaseConfirmed, "u1")
+
+	_, rest, _ := strings.Cut(report, "ROOT_UUID=")
+	uuid, _, _ := strings.Cut(rest, "\n")
+	withDiskPartition(t, m.disk, dir, "vfat", func(esp string) {
+		for path, data := range signed {
+			writeImageFile(t, esp, path, data)
+		}
+		writeImageFile(t, esp, "EFI/ubuntu/grub.cfg", []byte("search.fs_uuid "+strings.TrimSpace(uuid)+" root hd0,gpt3 \nset prefix=($root)'/boot/grub'\nconfigfile $prefix/grub.cfg\n"))
+	})
+	m.checkReported(api, "grub-install in slot b", "B", "2", abconfirm.PhaseFailed, "u1")
+	m.refuseUpgrade("upgrade with activeSlot a", v1, "BOOTY-EFI-018", confirmedUpgrade("a", "u2"))
+
+	// What an installation by an earlier BOOTy left.
+	withDiskPartition(t, m.disk, dir, "vfat", func(esp string) {
+		if err := os.RemoveAll(filepath.Join(esp, "EFI/ubuntu")); err != nil {
+			t.Fatal(err)
+		}
+		writeImageFile(t, esp, "EFI/BOOT/grubx64.efi", signed["EFI/ubuntu/grubx64.efi"])
+	})
+	m.refuseUpgrade("upgrade with the GRUB of the image in EFI/BOOT", v1, "BOOTY-EFI-021", confirmedUpgrade("b", "u3"))
 }
