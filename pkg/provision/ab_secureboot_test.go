@@ -195,6 +195,23 @@ func TestCheckSecureBootLoaderUpgradeESP(t *testing.T) {
 	}
 }
 
+// A refused image does not end the trial boot that an earlier upgrade staged.
+func TestRefusedImageKeepsABTrial(t *testing.T) {
+	withSecureBoot(t, true)
+	esp := t.TempDir()
+	writeVendorESP(t, esp)
+	writeFile(t, filepath.Join(esp, abTrialEnv), "booty_trial=1\n")
+	oldInspect := inspectImagePartitions
+	t.Cleanup(func() { inspectImagePartitions = oldInspect })
+	inspectImagePartitions = func(context.Context, string) (image.Partitions, error) {
+		return image.Partitions{SeparateBoot: true}, nil
+	}
+	if err := newUpgrade(t, abSecureBootConfig(true), esp).checkBootLoaderImage(context.Background()); !errors.Is(err, image.ErrSeparateBoot) {
+		t.Fatalf("err = %v", err)
+	}
+	requireESPFile(t, esp, abTrialEnv, "booty_trial=1\n")
+}
+
 // A run that is resumed after stage-ab-trial changes the new slot again.
 func TestResumeDisablesABTrialUntilTheEnd(t *testing.T) {
 	withSecureBoot(t, true)

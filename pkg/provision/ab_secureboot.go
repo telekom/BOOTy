@@ -109,6 +109,14 @@ func (o *Orchestrator) checkLayoutESP() error {
 
 // checkBootLoaderImage is check-secureboot-loader.
 func (o *Orchestrator) checkBootLoaderImage(ctx context.Context) error {
+	if o.shouldPreserveABBootEntries() {
+		// checkSecureBootLoader can end a pending trial boot on the ESP of the
+		// host. An image that is refused must not do that.
+		if err := o.checkImagePartitions(ctx); err != nil {
+			return err
+		}
+		return o.checkSecureBootLoader(ctx)
+	}
 	if err := o.checkSecureBootLoader(ctx); err != nil {
 		return err
 	}
