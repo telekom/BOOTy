@@ -476,7 +476,7 @@ root is mounted.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MODE` | `provision` | `provision`, `deprovision`, `soft-deprovision`, `decommission`, `standby`, or `dry-run`. `decommission` wipes all disks and removes every EFI boot entry listed in `BootOrder` on a best-effort basis (CAPRF force-clean) |
+| `MODE` | `provision` | `provision`, `deprovision`, `soft-deprovision`, `decommission`, `standby`, or `dry-run`. `decommission` removes every EFI boot entry listed in `BootOrder` on a best-effort basis and wipes all disks; a disk that could not be wiped fails the run (CAPRF force-clean) |
 | `DRY_RUN` | `false` | When `true`, forces `MODE=dry-run`: validates prerequisites without destructive writes |
 | `BOOTY_RESUME` | `false` | Enable checkpoint resume — skip previously completed steps on restart |
 | `DISABLE_KEXEC` | `false` | Skip kexec, always hard-reboot. Must stay `false` for A/B preserve-existing upgrades |
@@ -708,7 +708,9 @@ With the variable set, BOOTy keeps the legacy behaviour where the two differ:
 - `wipe-disks` wipes every disk, not only the target disk, for provisioning
   and hard deprovisioning, like `wipe_all_disks` (`WIPE_ALL_DISKS=true`):
   `blkdiscard` on NVMe disks (`DISCARD_NVME=true`), then signature wipes.
-  `MODE=decommission` also runs `blkdiscard` on every NVMe disk in this mode. Failures are logged and do not stop the run. This
+  `MODE=decommission` also runs `blkdiscard` on every NVMe disk in this mode.
+  A disk that could not be wiped fails a deprovision with an error that names
+  it; provisioning logs it and goes on. This
   does not apply to dry-run, A/B preserve-existing upgrades, explicit RAID
   configs or a deprovision disk override (`DISK_DEVICE`); those keep the
   BOOTy wipe rules.

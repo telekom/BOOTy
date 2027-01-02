@@ -107,8 +107,6 @@ type Orchestrator struct {
 
 	// Runtime state set during provisioning.
 	targetDisk string
-	// skippedDisks are the disks in use that a wipe of all disks skipped.
-	skippedDisks []string
 	// cryptoEraseNote is the status suffix of crypto-erase.
 	cryptoEraseNote  string
 	mirrorDisk       string           // second root disk when DISK_MIRRORING_MODE selected a pair
@@ -1409,14 +1407,7 @@ func (o *Orchestrator) wipeOrSecureEraseDisks(ctx context.Context) error {
 	targetDisk := strings.TrimSpace(o.targetDisk)
 	if targetDisk == "" {
 		if allowsWholeDiskDeprovisionWipe(mode) {
-			var err error
-			if secureErase {
-				o.log.Info("secure erase enabled, performing hardware-level erase on all disks")
-				o.skippedDisks, err = o.disk.SecureEraseAllDisks(ctx)
-			} else {
-				o.skippedDisks, err = o.disk.WipeAllDisks(ctx)
-			}
-			return err
+			return o.wipeEveryDisk(ctx, secureErase)
 		}
 		return fmt.Errorf("target disk is required before wipe-disks")
 	}
@@ -1435,17 +1426,22 @@ func (o *Orchestrator) wipeOrSecureEraseDisks(ctx context.Context) error {
 	return o.wipeTargetDisks(ctx, disks, secureErase)
 }
 
-// wipeTargetDisks wipes the root disk and, for mirrored installs, the mirror disk.
+// wipeTargetDisks wipes the root disk and, for mirrored installs, the mirror
+// disk. A deprovision tries both, also when the first one fails.
 func (o *Orchestrator) wipeTargetDisks(ctx context.Context, devices []string, secureErase bool) error {
+	var errs []error
 	for _, device := range devices {
 		if device == "" {
 			continue
 		}
 		if err := o.wipeTargetDisk(ctx, device, secureErase); err != nil {
-			return err
+			if !config.IsDeprovisionMode(o.cfg.Mode) {
+				return err
+			}
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (o *Orchestrator) wipeTargetDisk(ctx context.Context, device string, secureErase bool) error {
@@ -1494,14 +1490,13 @@ func (o *Orchestrator) usesWipeAllDisks() bool {
 }
 
 // wipeAllDisks discards NVMe disks with DISCARD_NVME and wipes every disk.
-// Like the legacy script it logs failed disk wipes and goes on; see
-// bestEffortWipeAll for the failures that stop the run.
+// See wipeEveryDisk for the failures that stop the run.
 func (o *Orchestrator) wipeAllDisks(ctx context.Context) error {
 	o.log.Info("wiping all disks")
 	if config.BoolOr(o.cfg.Provision.Disk.DiscardNVMe, false) {
 		o.disk.DiscardNVMeDisks(ctx)
 	}
-	return o.bestEffortWipeAll(ctx)
+	return o.wipeEveryDisk(ctx, false)
 }
 
 func allowsWholeDiskDeprovisionWipe(mode string) bool {

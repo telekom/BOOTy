@@ -573,7 +573,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `step made no progress within its budget, stopping the watchdog keepalive; the hardware resets the host`: `budget`, `code`, `idle`, `reset_within`, `step`
 
-### WARN (418 messages)
+### WARN (419 messages)
 
 #### WARN `.`
 
@@ -703,6 +703,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `mdadm --zero-superblock failed, continuing`: `device`, `error`, `output`
 - `mdev -s failed`: `error`, `output`
 - `partprobe failed, trying blockdev --rereadpt`: `disk`, `error`, `output`
+- `removable drive has no medium, nothing to wipe`: `device`
 - `secure erase failed, SECURE_ERASE_FALLBACK=wipe: wiping the disk instead; the data is not erased`: `device`, `error`
 - `sgdisk --zap-all failed, wipefs clears the partition table signatures`: `device`, `error`, `output`
 - `skipping removable media device`: `device`
