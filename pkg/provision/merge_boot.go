@@ -35,22 +35,55 @@ func (o *Orchestrator) checkSeparateBoot(parts image.Partitions) error {
 	}
 	// The root holds the copy of the partition and the merged files at the same
 	// time. Five percent are for the metadata of the larger file system.
-	need := parts.Boot.RootUsed + parts.Boot.Size + parts.Boot.Used
-	if have := o.newRootSize(); have > 0 && need > have/100*95 {
-		return &PermanentError{Err: fmt.Errorf("%w: image %s needs %d MiB and 5%% reserve, the partition has %d MiB", errBootSpace, name, need>>20, have>>20)}
+	o.bootMergeSpace = parts.Boot.RootUsed + parts.Boot.Size + parts.Boot.Used
+	if have := o.newRootSize(); have > 0 {
+		return o.checkBootMergeSpace(have)
 	}
 	return nil
 }
 
-// newRootSize returns the configured size of the new root partition in bytes,
-// or 0 when it gets the rest of the disk.
+func (o *Orchestrator) checkBootMergeSpace(have int64) error {
+	if need := o.bootMergeSpace; need > have/100*95 {
+		return &PermanentError{Err: fmt.Errorf("%w: image %s needs %d MiB and 5%% reserve, the root has %d MiB",
+			errBootSpace, image.RedactURL(o.bestImageURL), need>>20, have>>20)}
+	}
+	return nil
+}
+
+// checkTargetSlotSpace is the space check of an upgrade. The slot can have
+// another size than the configuration now says.
+func (o *Orchestrator) checkTargetSlotSpace() error {
+	if !o.cfg.Provision.AB.PreserveExisting || o.bootMergeSpace == 0 {
+		return nil
+	}
+	have, err := blockDeviceSize(o.rootPartition)
+	if err != nil {
+		return fmt.Errorf("check the space for /boot in the target slot: %w", err)
+	}
+	return o.checkBootMergeSpace(have)
+}
+
+// newRootSize returns the configured size of the new root in bytes, or 0 when
+// the configuration does not tell it: for an existing slot, and for a root with
+// the rest of the disk or a share of the volume group.
 func (o *Orchestrator) newRootSize() int64 {
 	if o.isABImageMode() {
+		if o.cfg.Provision.AB.PreserveExisting {
+			return 0
+		}
 		return int64(o.cfg.Provision.AB.WithDefaults().RootSizeMB) << 20
 	}
-	for _, p := range o.cfg.Provision.Disk.PartitionLayout.Partitions {
+	layout := o.cfg.Provision.Disk.PartitionLayout
+	for _, p := range layout.Partitions {
 		if p.Mountpoint == "/" {
 			return int64(p.SizeMB) << 20
+		}
+	}
+	if layout.LVM != nil {
+		for _, v := range layout.LVM.Volumes {
+			if v.Mountpoint == "/" {
+				return int64(v.SizeMB) << 20
+			}
 		}
 	}
 	return 0
@@ -84,6 +117,11 @@ func (o *Orchestrator) mergeSeparateBoot(ctx context.Context, imageURL string, b
 }
 
 func mergeBootInto(ctx context.Context, root, imageURL string, boot image.BootImage) (err error) {
+	// The grub.cfg of the image has the UUID of the /boot partition and paths
+	// relative to it.
+	if findUpdateGRUB(root) == "" {
+		return &PermanentError{Err: fmt.Errorf("the image has no /usr/sbin/update-grub to write a grub.cfg for the merged /boot: %w", image.ErrSeparateBoot)}
+	}
 	bootDir := filepath.Join(root, "boot")
 	if err := emptyBootDir(bootDir); err != nil {
 		return err

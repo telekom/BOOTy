@@ -160,7 +160,7 @@ func TestFindUpdateGRUB(t *testing.T) {
 			cmd := newMockCommander()
 			c := newTestConfigurator(t, cmd)
 			tt.setup(t, c.rootDir)
-			if got := c.findUpdateGRUB(); got != tt.want {
+			if got := findUpdateGRUB(c.rootDir); got != tt.want {
 				t.Fatalf("findUpdateGRUB() = %q, want %q", got, tt.want)
 			}
 			if tt.want == "" {

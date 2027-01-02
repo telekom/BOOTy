@@ -271,6 +271,13 @@ func TestCheckImagePartitions(t *testing.T) {
 		cfg.Provision.Disk.PartitionLayout.Partitions[0].SizeMB = sizeMB
 		return cfg
 	}
+	lvmRoot := func(sizeMB int) *config.MachineConfig {
+		cfg := layout(64)
+		cfg.Provision.Disk.PartitionLayout.Partitions[1].Mountpoint = ""
+		cfg.Provision.Disk.PartitionLayout.LVM = &config.LVMConfig{VolumeGroup: "sysvg", PVPartition: 2,
+			Volumes: []config.LVVolume{{Name: "root", SizeMB: sizeMB, Filesystem: "ext4", Mountpoint: "/"}}}
+		return cfg
+	}
 	imageLayout := &config.MachineConfig{}
 	imageLayout.Provision.Disk.PartitionLayoutImagePath = "/layout.json"
 	for _, tc := range []struct {
@@ -295,7 +302,11 @@ func TestCheckImagePartitions(t *testing.T) {
 		{name: "separate /boot, layout", cfg: layout(64), separateBoot: true, wantProbe: true, wantCode: "BOOTY-IMG-010"},
 		{name: "separate /boot, layout of the image", cfg: imageLayout, separateBoot: true, wantProbe: true, wantCode: "BOOTY-IMG-010"},
 		{name: "mergeable /boot, A/B", cfg: ab(false), separateBoot: true, boot: usage(2150, 900, 92), wantProbe: true},
-		{name: "mergeable /boot, A/B upgrade, too large", cfg: ab(true), separateBoot: true, boot: usage(2150, 900, 200), wantProbe: true, wantCode: "BOOTY-IMG-011"},
+		{name: "mergeable /boot, A/B, too large", cfg: ab(false), separateBoot: true, boot: usage(2150, 900, 200), wantProbe: true, wantCode: "BOOTY-IMG-011"},
+		{name: "mergeable /boot, A/B upgrade checks the slot later", cfg: ab(true), separateBoot: true, boot: usage(2150, 900, 200), wantProbe: true},
+		{name: "mergeable /boot, LVM", cfg: lvmRoot(3072), separateBoot: true, boot: usage(1700, 900, 92), wantProbe: true},
+		{name: "mergeable /boot, LVM, too large", cfg: lvmRoot(2048), separateBoot: true, boot: usage(1700, 900, 92), wantProbe: true, wantCode: "BOOTY-IMG-011"},
+		{name: "mergeable /boot, LVM with the rest of the disk", cfg: lvmRoot(0), separateBoot: true, boot: usage(1<<30, 900, 92), wantProbe: true},
 		{name: "mergeable /boot, layout", cfg: rootSized(layout(64), 3072), separateBoot: true, boot: usage(1700, 900, 92), wantProbe: true},
 		{name: "mergeable /boot, layout, too large", cfg: rootSized(layout(64), 2048), separateBoot: true, boot: usage(1700, 900, 92), wantProbe: true, wantCode: "BOOTY-IMG-011"},
 		{name: "mergeable /boot, root with the rest of the disk", cfg: layout(64), separateBoot: true, boot: usage(1<<30, 900, 92), wantProbe: true},

@@ -728,14 +728,20 @@ in the image:
   signed URL must stay valid until the end of the second read. Sources that can be read
   only once are not supported; the check before the wipe already reads the image.
 - **Space:** the new root holds a temporary copy of the partition and then its files.
-  BOOTy checks this before the wipe (`BOOTY-IMG-011`), except for a root that gets the
-  rest of the disk.
+  BOOTy checks this before the wipe (`BOOTY-IMG-011`). An upgrade compares it with the
+  real size of the target slot, before it erases that slot. Without a fixed size there is
+  no check before the wipe: for a root partition with the rest of the disk, and for a
+  logical volume with `extents` or without `sizeMB`. If the space is then not enough, the
+  installation fails with the same code after the wipe.
+- **GRUB:** the `grub.cfg` of the image does not fit the merged `/boot`. So the image needs
+  `/usr/sbin/update-grub` or `/sbin/update-grub`. BOOTy can check this only after it
+  wrote the root, and then fails with `BOOTY-IMG-010`. An upgrade clears the target slot.
 - **Failure:** an A/B upgrade clears the target slot, and the active slot still boots. A
   new installation reports the error and has no bootable system, like after any failed
   `stream-image`.
 
 BOOTy refuses the image before the wipe (`BOOTY-IMG-010`) when `/boot` is not
-ext2/3/4, when there are several such partitions, and with
+ext2/3/4, when more than one partition can be `/boot`, with disk encryption, and with
 `PARTITION_LAYOUT_IMAGE_PATH`. Then put `/boot` on the root filesystem of the image and
 remove the partition. Limits:
 

@@ -61,7 +61,7 @@ func TestInspectPartitionsBootUsage(t *testing.T) {
 	if got := inspect(); got == nil || got.RootUsed != 200*4096 {
 		t.Fatalf("both ext4: %+v", got)
 	}
-	if _, err := inspectPartitions(t.Context(), bytes.NewReader(raw), "missing", 0); err == nil {
+	if _, err := inspectPartitions(t.Context(), bytes.NewReader(raw), "missing", 0); !errors.Is(err, ErrSourceRoot) {
 		t.Fatal("a wrong label of the root must fail before the wipe")
 	}
 	if _, err := inspectPartitions(t.Context(), bytes.NewReader(raw[:4096*gptSectorSize]), "", 0); err == nil {
@@ -71,6 +71,16 @@ func TestInspectPartitionsBootUsage(t *testing.T) {
 	binary.LittleEndian.PutUint32(raw[testBootStart+1024+0x158:], 2)
 	if got := inspect(); got != nil {
 		t.Fatalf("damaged superblock: %+v", got)
+	}
+	// The name "boot" next to an extended boot partition: which one is /boot?
+	putExt(raw, testBootStart, 500, 400)
+	if got := inspect(); got == nil {
+		t.Fatal("one /boot partition was refused")
+	}
+	copy(raw[2*gptSectorSize+2*128:][:16], raw[2*gptSectorSize+128:][:16]) // the type of the root
+	writeGPTEntry(raw, 2, nil, 5000, 5015, "boot")
+	if got := inspect(); got != nil {
+		t.Fatalf("two /boot partitions: %+v", got)
 	}
 }
 

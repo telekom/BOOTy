@@ -19,6 +19,7 @@ func TestMergeSeparateBoot(t *testing.T) {
 		name     string
 		preserve bool
 		link     bool // /boot of the root is a link
+		noGRUB   bool // the image has no update-grub
 		readErr  error
 		wantCode string
 		wantErr  bool
@@ -29,6 +30,8 @@ func TestMergeSeparateBoot(t *testing.T) {
 		{name: "changed image, installation", readErr: errors.New("the image changed"), wantErr: true},
 		{name: "no space", preserve: true, readErr: unix.ENOSPC, wantErr: true, wantCode: "BOOTY-IMG-011"},
 		{name: "link", preserve: true, link: true, wantErr: true, wantCode: "BOOTY-IMG-010"},
+		{name: "no update-grub", preserve: true, noGRUB: true, wantErr: true, wantCode: "BOOTY-IMG-010"},
+		{name: "no update-grub, installation", noGRUB: true, wantErr: true, wantCode: "BOOTY-IMG-010"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, source := t.TempDir(), t.TempDir()
@@ -40,6 +43,9 @@ func TestMergeSeparateBoot(t *testing.T) {
 				mustMkdir(t, filepath.Join(root, "boot/old"), 0o755)
 				writeFile(t, filepath.Join(root, "boot/old/hidden"), "x")
 			}
+			if !tc.noGRUB {
+				writeFixture(t, filepath.Join(root, "usr/sbin/update-grub"), "#!/bin/sh\n", 0o755)
+			}
 			mustMkdir(t, filepath.Join(source, "grub"), 0o755)
 			mustMkdir(t, filepath.Join(source, "lost+found"), 0o700)
 			writeFile(t, filepath.Join(source, "vmlinuz-1"), "kernel")
@@ -49,6 +55,9 @@ func TestMergeSeparateBoot(t *testing.T) {
 			oldRead, oldMount := readImageBoot, mountBootCopy
 			t.Cleanup(func() { readImageBoot, mountBootCopy = oldRead, oldMount })
 			readImageBoot = func(_ context.Context, _ string, _ image.BootImage, path string) error {
+				if tc.noGRUB {
+					t.Error("the image is read again without update-grub")
+				}
 				writeFile(t, path, "copy")
 				return tc.readErr
 			}

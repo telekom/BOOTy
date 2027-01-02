@@ -230,6 +230,19 @@ func TestABActiveSlotUUIDIsReadBeforeTheErase(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "blkid "+device+"2") || len(cmd.wiped) != 0 {
 		t.Fatalf("err = %v, wiped %q", err, cmd.wiped)
 	}
+
+	// So does a target slot that is too small for the /boot of the image, whatever
+	// size is configured.
+	writeFile(t, device+"3", strings.Repeat("x", 1000))
+	o.bootMergeSpace = 951
+	err = o.streamABImage(context.Background(), "https://image.example/os.raw", nil)
+	if codeFor("stream-image", err) != "BOOTY-IMG-011" || !isPermanent(err) || len(cmd.wiped) != 0 {
+		t.Fatalf("err = %v, wiped %q", err, cmd.wiped)
+	}
+	o.bootMergeSpace = 950
+	if err := o.checkTargetSlotSpace(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // What is on the ESP starts the active slot. No upgrade may write the menu

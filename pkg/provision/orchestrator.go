@@ -131,8 +131,12 @@ type Orchestrator struct {
 	// signedLoaderRequired is set by check-secureboot-loader for a new A/B or
 	// PARTITION_LAYOUT installation that must boot with Secure Boot on.
 	signedLoaderRequired bool
-	imageDigest          string           // OCI manifest digest that verify-image resolved
-	report               *ProvisionReport // built by write-provision-report
+
+	// bootMergeSpace is set by check-secureboot-loader for an image with a
+	// separate /boot: the bytes that the new root needs to take it in.
+	bootMergeSpace int64
+	imageDigest    string           // OCI manifest digest that verify-image resolved
+	report         *ProvisionReport // built by write-provision-report
 	// reportWritten is true when a resumed run finds write-provision-report
 	// done: the step then rebuilds the report but keeps the file, which
 	// copy-machine-files or a machine command may have replaced.
@@ -2080,7 +2084,7 @@ func classifyImageStreamError(imageURL string, err error) error {
 		msg: fmt.Sprintf("streaming %s: %s", image.RedactURL(imageURL), image.RedactSourceError(err, imageURL)),
 		err: err,
 	}
-	if errors.Is(err, image.ErrSeparateBoot) || errors.Is(err, image.ErrStagingForbidden) || errors.Is(err, image.ErrStagingFull) || errors.Is(err, image.ErrRedirectRefused) || strings.Contains(strings.ToLower(err.Error()), "checksum mismatch") {
+	if errors.Is(err, image.ErrSeparateBoot) || errors.Is(err, image.ErrSourceRoot) || errors.Is(err, image.ErrStagingForbidden) || errors.Is(err, image.ErrStagingFull) || errors.Is(err, image.ErrRedirectRefused) || strings.Contains(strings.ToLower(err.Error()), "checksum mismatch") {
 		return &PermanentError{Err: wrapped}
 	}
 	return wrapped
@@ -2107,6 +2111,9 @@ func (o *Orchestrator) streamABImage(ctx context.Context, bestURL string, opts [
 		return err
 	}
 	if err := o.validateABPreserveExistingLayout(ctx); err != nil {
+		return err
+	}
+	if err := o.checkTargetSlotSpace(); err != nil {
 		return err
 	}
 	if err := o.checkABNodeIdentity(ctx); err != nil {

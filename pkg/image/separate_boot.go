@@ -20,6 +20,9 @@ import (
 var ErrSeparateBoot = errors.New("the image has a separate /boot partition that BOOTy cannot move into the root file system, " +
 	"so the host would have no kernel; use an image with /boot on the root file system and without that partition")
 
+// ErrSourceRoot is a selection of the root partition that does not fit the image.
+var ErrSourceRoot = errors.New("cannot select the root partition of the image")
+
 // BootImage is the separate /boot partition of an image.
 type BootImage struct {
 	Start, Size int64 // bytes; Size is 0 for an image without one
@@ -59,20 +62,17 @@ func isNamedBoot(part sfdiskPartition) bool {
 }
 
 // separateBootPartition returns the /boot partition of an image for which
-// hasSeparateBoot is true, or false when there is more than one.
+// hasSeparateBoot is true, or false when more than one partition can be it.
 func separateBootPartition(parts []sfdiskPartition) (sfdiskPartition, bool) {
-	for _, match := range []func(sfdiskPartition) bool{isExtendedBoot, isNamedBoot} {
-		var found []sfdiskPartition
-		for _, part := range parts {
-			if match(part) {
-				found = append(found, part)
-			}
-		}
-		if len(found) > 0 {
-			return found[0], len(found) == 1
+	var boot sfdiskPartition
+	count := 0
+	for _, part := range parts {
+		if isExtendedBoot(part) || isNamedBoot(part) {
+			boot = part
+			count++
 		}
 	}
-	return sfdiskPartition{}, false
+	return boot, count == 1
 }
 
 // bootUsage reads the superblocks of the /boot and the root partition. src
@@ -84,7 +84,7 @@ func bootUsage(ctx context.Context, src io.Reader, parts []sfdiskPartition, root
 	}
 	root, err := selectSourceRootPartition(parts, rootLabel, rootNumber)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrSourceRoot, err)
 	}
 	if root.Number == boot.Number {
 		return nil, nil //nolint:nilnil // documented
