@@ -21,8 +21,8 @@ the [configuration reference](configuration.md).
 4. Machine commands need no change. With `CAPRF_LEGACY_COMPAT=true` (or
    `MACHINE_COMMANDS_MODE=script`) each file runs as a script, in CAPRF
    index order. Merged (#587).
-5. Check images with a separate `/boot` partition. BOOTy does not mount it.
-   Planned (#595).
+5. Images with a separate `/boot` partition need no change. Merged (#595).
+   A/B mode and `PARTITION_LAYOUT` refuse them.
 6. Check machine files that contain symlinks. BOOTy skips them.
    Planned (#629).
 7. Remove `AB_PRESERVE_EXISTING=true`. It cannot be combined with
@@ -125,7 +125,7 @@ Detail for these rows is in [Disk handling](disk.md).
 | `wipe_all_disks` clears only the disk signatures (`wipefs -af`); the partition contents come back with the old partition table | Thorough wipe: stop LVM, dm-crypt and MD on the disk, `wipefs` and zero the first and last MiB of each partition, remove PV labels and MD superblocks, `sgdisk --zap-all`, zero the disk edges, `blkdiscard` | `sgdisk --zap-all` and `wipefs -af` on the disk only | Merged (#667) | `WIPE_DEPTH=quick` |
 | `_select_single_disk`: first disk of at least `MIN_DISK_SIZE_GB` in `lsblk` order, NVMe and virtio first, then SCSI/SATA. Removable media are not skipped. | Without `DISK_DEVICE` or `DISK_SERIAL`: NVMe first, then the largest disk. Removable media are skipped unless `BOOTY_ALLOW_REMOVABLE=true`. | Legacy order. A USB disk can be selected when no NVMe or virtio disk qualifies. | Merged (#590) | `DISK_SELECTION=lsblk` |
 | Grow the last GPT Linux partition, `e2fsck -p -f` before `growpart` | Grow the root partition | The last GPT Linux partition, also a data partition after the root. `e2fsck -p -f` before `growpart`, offline `resize2fs`. The root keeps its size. | Merged (#625) | `GROW_PARTITION=last-linux` |
-| Mount a separate `/boot` from the image `fstab` when the root has no `/boot/grub` | Not mounted. `update-grub` writes `grub.cfg` on the root filesystem. | Same as default | Planned (#595) | Not needed |
+| Mount a separate `/boot` from the image `fstab` when the root has no `/boot/grub` | Same | Same | Merged (#595) | Not needed |
 | `clear_mdadm_superblocks` before the wipe: stop every array, `mdadm --zero-superblock` on every `linux_raid_member` of the host | Provision zeroes the superblocks only on the disks that `wipe-disks` wipes (the target and its mirror disk, or every disk with `WIPE_ALL_DISKS=true`), right before the wipe | Every disk, in `stop-raid` | Merged (#581) | `RAID_SUPERBLOCK_CLEAR` (`all`) |
 | Decompressor from the URL extension: `.gz` with `gunzip`, `.lz4` with `lz4 -d`, any other file written as is. Mirroring stages the decompressed image in `/dev/shm` (up to 60 % of `MemAvailable`) and attaches it with `qemu-nbd`. | Format from the magic bytes: raw, lz4, zstd, gzip, xz, bzip2 and QCOW2, also compressed. Raw and compressed raw images stream to the disk in every mode, also with mirroring. QCOW2 images and `IMAGE_MODE=partition` stage in a tmpfs of 3/4 of `MemAvailable`; an image that does not fit fails without a retry. See [Image Formats](disk.md#image-formats). | Same as default | Merged (#854) | `IMAGE_STREAM=true` forbids the staging; CAPRF sets it with `additionalVars` |
 | `DISK_MIRRORING_MODE=raid-1`: RAID1 `/dev/md2` over two disks | RAID1 `/dev/md2` (root) and `/dev/md1` (separate `/boot`) over the largest pair of equal disks | Same as default | Merged (#581) | Not needed |

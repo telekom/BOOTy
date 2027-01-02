@@ -49,8 +49,8 @@ var hasSignedBootLoader = func(ctx context.Context, url string) (bool, error) {
 	return vendor != "", err //nolint:wrapcheck // the caller names the step
 }
 
-// efiPartitionSize is replaced by tests.
-var efiPartitionSize = image.EFIPartitionSize
+// inspectImagePartitions is replaced by tests.
+var inspectImagePartitions = image.InspectPartitions
 
 // checkSecureBootLoader runs before the first destructive step. The firmware
 // refuses BOOTy's own removable loader with Secure Boot on, so a new A/B or
@@ -109,36 +109,46 @@ func (o *Orchestrator) checkLayoutESP() error {
 
 // checkBootLoaderImage is check-secureboot-loader.
 func (o *Orchestrator) checkBootLoaderImage(ctx context.Context) error {
+	if o.shouldPreserveABBootEntries() {
+		// checkSecureBootLoader can end a pending trial boot on the ESP of the
+		// host. An image that is refused must not do that.
+		if err := o.checkImagePartitions(ctx); err != nil {
+			return err
+		}
+		return o.checkSecureBootLoader(ctx)
+	}
 	if err := o.checkSecureBootLoader(ctx); err != nil {
 		return err
 	}
-	return o.checkESPSize(ctx)
+	return o.checkImagePartitions(ctx)
 }
 
-// checkESPSize fails before the wipe when stream-image could not copy the ESP
-// of the image, because the new partition is smaller.
-func (o *Orchestrator) checkESPSize(ctx context.Context) error {
-	sizeMB := 0
-	switch {
-	case o.isABImageMode():
-		if o.cfg.Provision.AB.PreserveExisting {
-			return nil // keeps the ESP
-		}
-		sizeMB = o.cfg.Provision.AB.WithDefaults().BootSizeMB
-	case o.signedLoaderRequired:
-		layout := o.cfg.Provision.Disk.PartitionLayout
-		sizeMB = layout.Partitions[layoutESP(layout)].SizeMB
+// checkImagePartitions fails before the wipe when the root and the ESP of the
+// image are not enough to boot, or when the new ESP is too small for the copy.
+func (o *Orchestrator) checkImagePartitions(ctx context.Context) error {
+	d := o.cfg.Provision.Disk
+	if !o.isABImageMode() && d.PartitionLayout == nil && d.PartitionLayoutImagePath == "" {
+		return nil // the whole image is written
 	}
-	if sizeMB == 0 {
-		return nil // no copy, or the partition gets the rest of the disk
-	}
-	need, err := efiPartitionSize(ctx, o.bestImageURL)
+	parts, err := inspectImagePartitions(ctx, o.bestImageURL)
 	if err != nil {
 		return fmt.Errorf("reading the partition table of the image before the disk wipe: %w", classifyImageStreamError(o.bestImageURL, err))
 	}
-	if have := int64(sizeMB) << 20; need > have {
+	if parts.SeparateBoot {
+		return &PermanentError{Err: fmt.Errorf("image %s: %w", image.RedactURL(o.bestImageURL), image.ErrSeparateBoot)}
+	}
+	sizeMB := 0 // no copy, or the partition gets the rest of the disk
+	switch {
+	case o.isABImageMode():
+		if !o.cfg.Provision.AB.PreserveExisting { // an upgrade keeps the ESP
+			sizeMB = o.cfg.Provision.AB.WithDefaults().BootSizeMB
+		}
+	case o.signedLoaderRequired:
+		sizeMB = d.PartitionLayout.Partitions[layoutESP(d.PartitionLayout)].SizeMB
+	}
+	if have := int64(sizeMB) << 20; have > 0 && parts.EFISize > have {
 		return &PermanentError{Err: fmt.Errorf("%w: image %s has %d bytes, the partition for /boot/efi %d (%d MiB)",
-			errESPTooSmall, image.RedactURL(o.bestImageURL), need, have, sizeMB)}
+			errESPTooSmall, image.RedactURL(o.bestImageURL), parts.EFISize, have, sizeMB)}
 	}
 	return nil
 }

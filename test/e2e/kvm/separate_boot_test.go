@@ -126,3 +126,26 @@ func TestLegacyCompatSeparateBootPartitionGetsGRUBConfigQEMU(t *testing.T) {
 		t.Fatal("update-grub wrote grub.cfg into /boot of the root filesystem")
 	}
 }
+
+// A/B mode copies only the root and the ESP, so the same image is refused
+// before the wipe.
+func TestLegacyCompatABRefusesSeparateBootPartitionQEMU(t *testing.T) {
+	requireRoot(t)
+	qemuAvailable(t)
+	requireProvisionTools(t)
+
+	caprf := startFakeCAPRF(t, compressGzip(t, createSeparateBootTestDiskImage(t, 512)))
+	targetDisk := filepath.Join(t.TempDir(), "refused-target.qcow2")
+	run(t, "create target disk", "qemu-img", "create", "-f", "qcow2", targetDisk, "2G")
+	run(t, "mark the target disk", "qemu-io", "-f", "qcow2", "-c", "write -P 0xab 0 1M", targetDisk)
+
+	vars := caprf.vars("provision")
+	vars["IMAGE"] = caprf.baseURL + "/image.gz"
+	vars["IMAGE_ALLOW_INSECURE_HTTP"] = "true"
+	vars["DISK_DEVICE"] = "/dev/vda"
+	vars["IMAGE_MODE"] = "ab"
+	vars["RESCUE_MODE"] = "reboot" // the legacy mode waits after a failure
+	output := runQEMUProvision(t, findKernel(t), buildProvisionInitramfs(t, vars), targetDisk, 6*time.Minute)
+	assertRefusedBeforeWipe(t, output, targetDisk, "the image has a separate /boot partition")
+	caprf.requireStatuses(t, "init", "error")
+}

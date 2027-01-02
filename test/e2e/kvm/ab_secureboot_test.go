@@ -58,6 +58,9 @@ func prepareABImages(t *testing.T, osImage, dir string) (v1, v2 string) {
 		writeImageFile(t, mnt, "etc/booty-e2e-version", []byte(version+"\n"))
 		run(t, "unmount image root", "umount", mnt)
 		run(t, "detach image", "losetup", "-d", loop)
+		if version == "1" { // edit moved /boot into the root
+			run(t, "delete the /boot partition", "sfdisk", "--delete", raw, "16")
+		}
 		gz := filepath.Join(dir, "v"+version+".raw.gz")
 		if err := os.Rename(compressGzip(t, raw), gz); err != nil {
 			t.Fatal(err)

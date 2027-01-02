@@ -78,6 +78,9 @@ copies the image directly into the target root slot.
 `PARTITION_LAYOUT` root streaming uses the same rules with
 `IMAGE_SOURCE_ROOT_LABEL` and `IMAGE_SOURCE_ROOT_PARTITION`.
 
+An image with a separate `/boot` partition is refused before the disk changes
+(`BOOTY-IMG-010`), see [Separate /boot](disk.md#boot-partition-and-separate-boot).
+
 During initial provisioning, BOOTy also copies the first EFI system partition of
 the source image into `BOOTY-EFI`, if the image has one. During
 `preserveExisting` upgrades, BOOTy does not change `BOOTY-EFI`, so the active

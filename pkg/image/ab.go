@@ -21,6 +21,10 @@ const (
 	linuxFilesystemGUID    = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
 	efiSystemMBRType       = "ef"
 	linuxFilesystemMBRType = "83"
+	// The extended boot partition (XBOOTLDR) holds a /boot outside of the root,
+	// for example in the Ubuntu 24.04 cloud image.
+	extendedBootGUID    = "BC13C2FF-59E6-4262-A352-B275FD6F7172"
+	extendedBootMBRType = "ea"
 )
 
 // ABTargets names the already-created target partitions for an A/B image copy.
@@ -203,6 +207,9 @@ func streamABRaw(ctx context.Context, src io.Reader, target ABTargets, opt Strea
 	if err != nil {
 		return err
 	}
+	if hasSeparateBoot(parts) { // the image can change after the check before the wipe
+		return ErrSeparateBoot
+	}
 
 	var ranges []abStreamRange
 	if target.BootPartition != "" {
@@ -289,6 +296,10 @@ func copyABPayload(ctx context.Context, rawPath string, target ABTargets) error 
 			slog.Info("source image has no partition table; copying as root filesystem", "error", err)
 		}
 		return dirtyABTargetsError(ddFileToDevice(ctx, rawPath, target.RootPartition), target.RootPartition)
+	}
+
+	if hasSeparateBoot(srcParts) { // a qcow2 image could not be checked before
+		return ErrSeparateBoot
 	}
 
 	if _, err := runCmd(ctx, "partprobe", loopDev); err != nil {
