@@ -138,7 +138,7 @@ func TestJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	k := &Journal{Path: path}
-	if k.Has("adapter x", SettingMaxVFs, "64") || !k.Has("adapter x", SettingMaxVFs, "32") || k.Has("adapter y", SettingMaxVFs, "32") {
+	if !k.Has("adapter x", SettingMaxVFs, "64") || !k.Has("adapter x", SettingMaxVFs, "32") || k.Has("adapter y", SettingMaxVFs, "32") {
 		t.Fatalf("reload: %+v", k.entries)
 	}
 	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {

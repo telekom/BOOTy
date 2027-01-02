@@ -100,6 +100,28 @@ func TestSetupMellanoxLegacyResume(t *testing.T) {
 	if err != nil || !changed || len(mstCalls(second.calls)) != 1 {
 		t.Fatalf("second run: %v, %v, calls %v", changed, err, mstCalls(second.calls))
 	}
+
+	// A higher raise that fails without a change keeps the entry of the first.
+	second.setResult("mstconfig -y", nil, errors.New("refused"))
+	if _, err := newTestConfigurator(t, second).setupMellanoxLegacy(context.Background(), 64); err == nil {
+		t.Fatal("refused set: no error")
+	}
+	if changed, err := newTestConfigurator(t, second).setupMellanoxLegacy(context.Background(), 32); err != nil || !changed {
+		t.Fatalf("after the refused set: %v, %v", changed, err)
+	}
+}
+
+// Without a journal BOOTy could not ask for the reboot later, so it stores
+// nothing.
+func TestSetupMellanoxLegacyJournalFailure(t *testing.T) {
+	withPCIDevices(t, map[string][3]string{"0000:3b:00.0": {"0x15b3", "0x101d", "0x020000"}})
+	sriovJournalPath = t.TempDir() // a directory: the write fails
+	cmd := newMockCommander()
+	cmd.setResult("mstconfig -d", []byte("NUM_OF_VFS 8\n"), nil)
+	changed, err := newTestConfigurator(t, cmd).setupMellanoxLegacy(context.Background(), 0)
+	if err == nil || changed || len(mstCalls(cmd.calls)) != 1 {
+		t.Fatalf("%v, %v, calls %v", changed, err, mstCalls(cmd.calls))
+	}
 }
 
 func TestSetupMellanoxLegacyKeepsHigherValues(t *testing.T) {

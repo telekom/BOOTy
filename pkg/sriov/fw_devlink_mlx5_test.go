@@ -546,6 +546,18 @@ func TestRaiseBlockedBeforeFirstWrite(t *testing.T) {
 	}
 }
 
+// TestRaiseJournalFailure: without the journal a later run could not ask for the
+// reboot, so nothing is stored.
+func TestRaiseJournalFailure(t *testing.T) {
+	lockKernel(t)
+	n := newMlx5NIC()
+	p0, _ := mlx5Ports()
+	changed, err := RaiseMaxVFs(context.Background(), slog.Default(), []FirmwareBackend{n.backend()}, &Journal{Path: t.TempDir()}, []PF{p0}, 32)
+	if err == nil || changed || len(n.sets) != 0 {
+		t.Fatalf("%v changed %v sets %v", err, changed, n.sets)
+	}
+}
+
 // TestRaiseResume: a new run in the same boot finds the raised limit stored,
 // but not active, and must still ask for the reboot. A limit that was high
 // before does not.

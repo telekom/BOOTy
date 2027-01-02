@@ -92,7 +92,7 @@ func (c *Configurator) setupMellanoxLegacy(ctx context.Context, numVFs int) (boo
 		}
 		// Before the write: the entry counts only with the value in the NIC.
 		if err := journal.Record(scope, sriov.SettingMaxVFs, strconv.Itoa(numVFs)); err != nil {
-			slog.Warn("SR-IOV journal", "error", err)
+			return changed, fmt.Errorf("mstconfig set %s: %w", nic, err)
 		}
 		if out, err := c.disk.Run(ctx, "mstconfig", "-y", "-d", nic, "s", fmt.Sprintf("NUM_OF_VFS=%d", numVFs)); err != nil {
 			return changed, fmt.Errorf("mstconfig set %s: %s: %w", nic, truncateOutput(out), err)
