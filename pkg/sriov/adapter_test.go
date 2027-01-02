@@ -141,6 +141,13 @@ func TestJournal(t *testing.T) {
 	if !k.Has("adapter x", SettingMaxVFs, "64") || !k.Has("adapter x", SettingMaxVFs, "32") || k.Has("adapter y", SettingMaxVFs, "32") {
 		t.Fatalf("reload: %+v", k.entries)
 	}
+	// A failed write keeps the file of before.
+	if err := os.Mkdir(path+".tmp", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if k.Record("adapter x", SettingMaxVFs, "128") == nil || !(&Journal{Path: path}).Has("adapter x", SettingMaxVFs, "32") {
+		t.Fatal("a failed write lost the journal")
+	}
 	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
