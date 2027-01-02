@@ -28,10 +28,11 @@ func withPCIDevices(t *testing.T, devices map[string][3]string) {
 			}
 		}
 	}
-	old, oldLookPath := pciDevicesRoot, lookPath
+	old, oldLookPath, oldJournal := pciDevicesRoot, lookPath, sriovJournalPath
 	pciDevicesRoot = root
+	sriovJournalPath = filepath.Join(t.TempDir(), "journal.json")
 	lookPath = func(name string) (string, error) { return "/bin/" + name, nil }
-	t.Cleanup(func() { pciDevicesRoot, lookPath = old, oldLookPath })
+	t.Cleanup(func() { pciDevicesRoot, lookPath, sriovJournalPath = old, oldLookPath, oldJournal })
 }
 
 func TestSetupMellanoxLegacyWithoutMstconfig(t *testing.T) {
@@ -80,6 +81,24 @@ func TestSetupMellanoxLegacy(t *testing.T) {
 	}
 	if got := mstCalls(cmd.calls); !reflect.DeepEqual(got, want) {
 		t.Fatalf("mstconfig calls = %v, want %v", got, want)
+	}
+}
+
+// A second run in the same boot finds the limit stored, also when the first set
+// reported an error, and must still ask for the reboot.
+func TestSetupMellanoxLegacyResume(t *testing.T) {
+	withPCIDevices(t, map[string][3]string{"0000:3b:00.0": {"0x15b3", "0x101d", "0x020000"}})
+	first := newMockCommander()
+	first.setResult("mstconfig -d", []byte("NUM_OF_VFS 8\n"), nil)
+	first.setResult("mstconfig -y", nil, errors.New("timeout after the write"))
+	if _, err := newTestConfigurator(t, first).setupMellanoxLegacy(context.Background(), 0); err == nil {
+		t.Fatal("failed set: no error")
+	}
+	second := newMockCommander()
+	second.setResult("mstconfig -d", []byte("NUM_OF_VFS 32\n"), nil)
+	changed, err := newTestConfigurator(t, second).setupMellanoxLegacy(context.Background(), 0)
+	if err != nil || !changed || len(mstCalls(second.calls)) != 1 {
+		t.Fatalf("second run: %v, %v, calls %v", changed, err, mstCalls(second.calls))
 	}
 }
 

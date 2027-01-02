@@ -563,7 +563,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 
 - `step made no progress within its budget, stopping the watchdog keepalive; the hardware resets the host`: `budget`, `code`, `idle`, `reset_within`, `step`
 
-### WARN (412 messages)
+### WARN (413 messages)
 
 #### WARN `.`
 
@@ -927,6 +927,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `No EFI partition found`: `error`
 - `SR-IOV firmware changed: rebooting into the ramdisk to verify the runtime settings`: `status`
 - `SR-IOV inventory after configure-sriov failed`: `error`
+- `SR-IOV journal`: `error`
 - `SRIOV_VERIFY_REBOOT=off: the runtime settings that wait for the firmware change are not verified`: `detail`
 - `Secure Boot update skipped: not a signed signature list`: `error`, `file`, `variable`
 - `Secure Boot updates of the image are not applied (SECUREBOOT_APPLY_DBX_UPDATES=false); if secureboot-db applies one on the first boot, PCR 7 changes after the binding`

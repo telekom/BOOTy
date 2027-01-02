@@ -299,6 +299,9 @@ func RaiseMaxVFs(ctx context.Context, log *slog.Logger, backends []FirmwareBacke
 		if owner == nil {
 			return changed, fmt.Errorf("VF limit of %s: %s", pf.Interface, view.notes[SettingMaxVFs])
 		}
+		if _, nv := owner.(*Mstconfig); nv && KernelLockdown() != "" { // can read, but never store
+			return changed, fmt.Errorf("VF limit of %s: %w", pf.Interface, ErrFirmwareLockdown)
+		}
 		targets = append(targets, target{pf, owner})
 	}
 	for _, t := range targets {
