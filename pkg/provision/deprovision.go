@@ -166,7 +166,8 @@ func (o *Orchestrator) hardDeprovisionWipes() (bool, error) {
 
 // decommissionWipe wipes every disk, like decommission_wipe in the CAPRF
 // legacy deprovision.sh. A failed LVM or RAID stop is logged; a disk that could
-// not be wiped fails the run.
+// not be wiped fails the run. With DEPROVISION_SECURE_ERASE it erases every disk
+// in hardware instead.
 func (o *Orchestrator) decommissionWipe(ctx context.Context) error {
 	o.waitForDisks(ctx, "", "")
 	if err := o.disk.DisableLVM(ctx); err != nil {
@@ -174,6 +175,9 @@ func (o *Orchestrator) decommissionWipe(ctx context.Context) error {
 	}
 	if err := o.disk.StopRAIDArrays(ctx); err != nil {
 		o.log.Warn("decommission: stopping RAID arrays failed, continuing", "error", err)
+	}
+	if o.cfg.Deprovision.SecureErase {
+		return o.wipeEveryDisk(ctx, true)
 	}
 	if config.BoolOr(o.cfg.Provision.Disk.DiscardNVMe, false) {
 		// wipe_all_disks discards NVMe disks before the signature wipe.
@@ -225,6 +229,10 @@ func (o *Orchestrator) removeAllEFIBootEntries(ctx context.Context) error {
 }
 
 func (o *Orchestrator) selectDeprovisionDisk(ctx context.Context) error {
+	// Here and not in wipe-disks, so the run fails before it changes a disk.
+	if o.cfg.Deprovision.SecureErase && o.isABImageMode() && o.cfg.Provision.AB.PreserveExisting {
+		return errors.New("DEPROVISION_SECURE_ERASE=true conflicts with AB_PRESERVE_EXISTING=true, which keeps the disks")
+	}
 	device := strings.TrimSpace(o.cfg.Deprovision.Device)
 	name := "deprovision.device"
 	if device == "" {

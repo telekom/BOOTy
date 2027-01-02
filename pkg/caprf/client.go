@@ -1310,6 +1310,14 @@ func applyVar(cfg *config.MachineConfig, key, value string) error {
 	switch key {
 	case "DEPROVISION_CRYPTO_ERASE":
 		return applyDefaultOnBoolVar(&cfg.Deprovision.CryptoErase, key, value)
+	case "DEPROVISION_SECURE_ERASE":
+		// Strict: a typo must not turn the requested erase into a wipe.
+		on, err := parseWatchdogBool(value)
+		if err != nil {
+			return fmt.Errorf("invalid %s: %w", key, err)
+		}
+		cfg.Deprovision.SecureErase = on
+		return nil
 	case "SECUREBOOT_APPLY_DBX_UPDATES":
 		return applyDefaultOnBoolVar(&cfg.Provision.SecureBoot.ApplyDBXUpdates, key, value)
 	}

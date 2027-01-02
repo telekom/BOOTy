@@ -18,8 +18,9 @@ erase certificate per disk that a decommission process can keep as evidence.
 ## Problem and motivation
 
 - `SECURE_ERASE` applies only to provisioning. Deprovisioning, decommission
-  and `WIPE_ALL_DISKS=true` ignore it (`docs/configuration.md`). The config
-  field `deprovision.secureErase` has no vars key.
+  and `WIPE_ALL_DISKS=true` ignore it (`docs/configuration.md`).
+  Deprovisioning and decommission have their own key,
+  `DEPROVISION_SECURE_ERASE`.
 - `secureEraseNVMe` runs `nvme format --ses=1`. When it fails, BOOTy falls
   back to `wipefs` and logs a warning. `secureEraseSATA` falls back to
   `wipefs` when ATA security is not supported or the drive is frozen
@@ -161,9 +162,9 @@ Keep the CLI path as a fallback during migration.
   for drives with a known good implementation, as policy.
 - Erase reports contain serial numbers. Restrict access, keep them for the
   retention period of the data protection policy.
-- ATA security uses a temporary password (`temporaryErasePassword`). A power
-  loss can leave the drive locked with it. Report the password through a
-  secure channel or use `SANITIZE` where possible.
+- ATA security uses the fixed password `BOOTy-erase` (`docs/disk.md`). A power
+  loss can leave the drive locked with it; the next erase repeats it. Use
+  `SANITIZE` where possible.
 
 ## Testing strategy
 

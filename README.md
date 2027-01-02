@@ -521,6 +521,7 @@ root is mounted.
 | `TOKEN_URL` | — | JWT token acquisition endpoint (HTTPS required except localhost) |
 | `TOKEN_ALGORITHM` | — | JWT algorithm override: `RS256` or `ES256` |
 | `SECURE_ERASE` | `false` | Use NVMe format / ATA Security Erase / SCSI SANITIZE instead of partition wipe |
+| `DEPROVISION_SECURE_ERASE` | `false` | The same erase for hard deprovisioning and decommission, also with `WIPE_ALL_DISKS=true`. A disk that can not be erased fails the run |
 | `INSECURE_TRANSPORT` | `false` | Allow insecure HTTP connections. Preset by `CAPRF_LEGACY_COMPAT` |
 | `SKIP_TLS_VERIFY` | `false` | Skip TLS certificate checks for CAPRF callbacks, the connectivity check and images, like `curl --insecure`. Never for `TOKEN_URL`. Preset by `CAPRF_LEGACY_COMPAT` |
 | `CA_BUNDLE_FILE` | — | PEM file in the ramdisk (for example `/deploy/ca-bundle.pem`) whose root certificates every BOOTy HTTPS client trusts in addition to the system roots. An unreadable or invalid file fails the start |
@@ -1471,7 +1472,7 @@ export SECURE_ERASE=true
 | Drive Type | Tool and erase method | When the drive does not support it |
 |-----------|--------------|--------------|
 | NVMe | `nvme format --ses=1` (User Data Erase) | provisioning fails |
-| SATA (vendor `ATA`, also behind a SAS HBA) | `hdparm`: ATA Security Erase with a temporary password | no ATA security feature set or security-frozen: provisioning fails |
+| SATA (vendor `ATA`, also behind a SAS HBA) | `hdparm`: ATA Security Erase with the password `BOOTy-erase` | no ATA security feature set, security-frozen or locked with another password: provisioning fails |
 | SAS (other SCSI disks) | `sg_sanitize --quick`: the first SANITIZE action the drive accepts of crypto erase, block erase and overwrite with zeros; else `sg_format --format --quick` (FORMAT UNIT) | the drive rejects every method: provisioning fails |
 | LUKS2 header (any media) | deprovisioning and decommission, not `SECURE_ERASE`: `cryptsetup luksErase`, then zeros over the header area | the erase fails: the run fails. `DEPROVISION_CRYPTO_ERASE=false` skips it |
 
@@ -1483,7 +1484,9 @@ ship all erase tools (`nvme`, `hdparm`, `sg_sanitize`, `sg_format`,
 `cryptsetup`); the slim and micro flavors ship none (micro has no
 `wipefs` for the fallback either). Deprovisioning,
 decommission and the wipe of all disks (`WIPE_ALL_DISKS=true`) do not read
-`SECURE_ERASE`. See [docs/disk.md](docs/disk.md#secure-erase).
+`SECURE_ERASE`. `DEPROVISION_SECURE_ERASE=true` uses the same erase methods for
+hard deprovisioning and decommission, and a disk that can not be erased fails
+the run. See [docs/disk.md](docs/disk.md#secure-erase).
 
 ### Post-Provision Commands
 

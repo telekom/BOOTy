@@ -5,9 +5,7 @@ package disk
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -353,7 +351,9 @@ func (m *Manager) SecureEraseFallbacks() []string {
 }
 
 // SecureEraseAllDisks erases every disk with the method for its media type
-// (see SecureEraseDisk). It skips disks in use and returns them.
+// (see SecureEraseDisk). It skips disks in use and returns them. A removable
+// drive without a medium (card reader, BMC virtual floppy) has nothing to
+// erase and is left out.
 func (m *Manager) SecureEraseAllDisks(ctx context.Context) (skipped []string, err error) {
 	slog.Info("performing secure erase on all disks")
 	blockDir := filepath.Join(m.sysfsRoot, "block")
@@ -378,6 +378,11 @@ func (m *Manager) SecureEraseAllDisks(ctx context.Context) (skipped []string, er
 		}
 		if skip {
 			skipped = append(skipped, dev)
+			continue
+		}
+		if m.hasNoMedium(name) {
+			slog.Warn("removable drive has no medium, nothing to wipe", "device", dev)
+			m.withoutMedium = append(m.withoutMedium, dev)
 			continue
 		}
 		if err := m.secureErase(ctx, dev); err != nil {
@@ -478,7 +483,18 @@ func (m *Manager) secureEraseNVMe(ctx context.Context, dev string) error {
 	return nil
 }
 
-// secureEraseATA performs ATA SECURITY ERASE UNIT via hdparm.
+// ataErasePassword is the ATA user password that BOOTy sets for the time of a
+// security erase. It protects nothing. It is fixed and documented
+// (docs/disk.md#secure-erase): an erase that a power loss interrupts leaves the
+// drive locked with it, and the next erase, or an operator, can then go on.
+const ataErasePassword = "BOOTy-erase"
+
+// ataClearTimeout limits the removal of the password after a failed erase.
+const ataClearTimeout = 30 * time.Second
+
+// secureEraseATA performs ATA SECURITY ERASE UNIT via hdparm. A drive that is
+// locked with ataErasePassword gets the erase again: the command also works on a
+// locked drive, and it unlocks the drive when it succeeds.
 func (m *Manager) secureEraseATA(ctx context.Context, dev string) error {
 	slog.Info("ATA secure erase", "device", dev)
 	out, err := m.cmd.Run(ctx, "hdparm", "-I", dev)
@@ -488,38 +504,62 @@ func (m *Manager) secureEraseATA(ctx context.Context, dev string) error {
 		}
 		return fmt.Errorf("%s: hdparm -I failed: %s: %w", dev, strings.TrimSpace(string(out)), err)
 	}
-	supported, frozen := ataSecurityState(string(out))
-	if !supported {
+	state := ataSecurityState(string(out))
+	if !state.supported {
 		return fmt.Errorf("%s: %w: the drive has no ATA security feature set", dev, ErrSecureEraseUnsupported)
 	}
-	if frozen {
+	if state.frozen {
 		return fmt.Errorf("%s: %w: the drive is security-frozen (power-cycle or suspend it to unfreeze)", dev, ErrSecureEraseUnsupported)
 	}
-	pwd, err := temporaryErasePassword()
-	if err != nil {
-		return fmt.Errorf("generate temporary erase password for %s: %w", dev, err)
+	if state.locked {
+		slog.Warn("the drive is locked, repeating the erase with the BOOTy erase password", "device", dev)
+		if out, err := m.ataSecurity(ctx, "--security-erase", dev); err != nil {
+			return fmt.Errorf("%s: the drive is locked, and the ATA security erase with the BOOTy erase password failed (another password is set, or the drive is defective): %s: %w",
+				dev, strings.TrimSpace(string(out)), err)
+		}
+		return nil
 	}
-	if out, err := m.cmd.Run(ctx, "hdparm", "--user-master", "u", "--security-set-pass", pwd, dev); err != nil {
+	if out, err := m.ataSecurity(ctx, "--security-set-pass", dev); err != nil {
+		// A canceled run can stop hdparm after the drive took the password.
+		m.clearATAPassword(ctx, dev)
 		return fmt.Errorf("%s: failed to set security password: %s: %w", dev, string(out), err)
 	}
-	if out, err := m.cmd.Run(ctx, "hdparm", "--user-master", "u", "--security-erase", pwd, dev); err != nil {
+	if out, err := m.ataSecurity(ctx, "--security-erase", dev); err != nil {
 		slog.Warn("ATA security erase failed", "device", dev, "output", string(out))
-		// Clear the password we just set.
-		if out2, err2 := m.cmd.Run(ctx, "hdparm", "--user-master", "u", "--security-disable", pwd, dev); err2 != nil {
-			slog.Warn("failed to clear security password", "device", dev, "output", string(out2))
-		}
+		m.clearATAPassword(ctx, dev)
 		return fmt.Errorf("%s: ATA security erase failed: %w", dev, err)
 	}
-	if out, err := m.cmd.Run(ctx, "hdparm", "--user-master", "u", "--security-disable", pwd, dev); err != nil {
-		slog.Warn("failed to clear temporary security password after erase", "device", dev, "output", string(out), "error", err)
-	}
+	// The drive removes the password with a successful erase, so an error of
+	// this second removal is expected on many drives.
+	m.clearATAPassword(ctx, dev)
 	return nil
 }
 
+func (m *Manager) ataSecurity(ctx context.Context, action, dev string) ([]byte, error) {
+	out, err := m.cmd.Run(ctx, "hdparm", "--user-master", "u", action, ataErasePassword, dev)
+	if err != nil {
+		return out, fmt.Errorf("hdparm %s: %w", action, err)
+	}
+	return out, nil
+}
+
+// clearATAPassword removes ataErasePassword, also when the run was canceled: a
+// drive that keeps it is locked after the next power cycle.
+func (m *Manager) clearATAPassword(ctx context.Context, dev string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ataClearTimeout)
+	defer cancel()
+	if out, err := m.ataSecurity(ctx, "--security-disable", dev); err != nil {
+		slog.Warn("failed to clear security password", "device", dev, "output", string(out), "error", err)
+	}
+}
+
+// ataSecurityFlags are the states in the Security section of `hdparm -I`.
+type ataSecurityFlags struct{ supported, locked, frozen bool }
+
 // ataSecurityState reads the Security section of `hdparm -I`. Its state
-// lines are "supported" or "not<TAB>supported", "frozen" or
-// "not<TAB>frozen"; the section ends at the next unindented line.
-func ataSecurityState(identify string) (supported, frozen bool) {
+// lines are "supported" or "not<TAB>supported", and the same for "locked" and
+// "frozen"; the section ends at the next unindented line.
+func ataSecurityState(identify string) (state ataSecurityFlags) {
 	inSection := false
 	for line := range strings.Lines(identify) {
 		if strings.HasPrefix(line, "Security:") {
@@ -534,12 +574,14 @@ func ataSecurityState(identify string) (supported, frozen bool) {
 		}
 		switch strings.Join(strings.Fields(line), " ") {
 		case "supported":
-			supported = true
+			state.supported = true
+		case "locked":
+			state.locked = true
 		case "frozen":
-			frozen = true
+			state.frozen = true
 		}
 	}
-	return supported, frozen
+	return state
 }
 
 // sg3_utils exit codes for a command that the device rejects:
@@ -595,14 +637,6 @@ func sgRejected(err error) bool {
 	}
 	code := exitErr.ExitCode()
 	return code == sgExitIllegalRequest || code == sgExitInvalidOp
-}
-
-func temporaryErasePassword() (string, error) {
-	b := make([]byte, 12)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("read random bytes: %w", err)
-	}
-	return "Erase-" + hex.EncodeToString(b), nil
 }
 
 // CreateRAIDArray creates a software RAID array using mdadm.

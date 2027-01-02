@@ -418,6 +418,97 @@ func TestSecureEraseAllDisksUsesMediaMethodAndFails(t *testing.T) {
 	}
 }
 
+// Only a removable drive without a medium (BMC virtual floppy) is left out. A
+// USB stick with data and a broken fixed disk that reports no size are not.
+func TestSecureEraseAllDisksWithoutMedium(t *testing.T) {
+	for _, tt := range []struct {
+		name, size, removable string
+		leftOut               bool
+	}{
+		{"removable without medium", "0", "1", true},
+		{"removable with medium", "2048", "1", false},
+		{"fixed without size", "0", "0", false},
+		{"attribute not readable", "0", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Without a vendor sdb has no erase method, so trying it fails.
+			m := newManagerWithSysfs(newMockCommander(), driveFixture(t, tt.size, tt.removable))
+			_, err := m.SecureEraseAllDisks(context.Background())
+			if tt.leftOut {
+				if !errors.Is(err, ErrNoDisk) || !slices.Equal(m.DrivesWithoutMedium(), []string{"/dev/sdb"}) {
+					t.Fatalf("SecureEraseAllDisks() = %v, without medium %v; want ErrNoDisk and sdb", err, m.DrivesWithoutMedium())
+				}
+				return
+			}
+			if !errors.Is(err, ErrSecureEraseUnsupported) || !strings.Contains(err.Error(), "/dev/sdb:") {
+				t.Fatalf("SecureEraseAllDisks() = %v, want an error for sdb", err)
+			}
+		})
+	}
+}
+
+// A drive that an interrupted erase left locked gets the erase again, with the
+// same documented password and without a new one.
+func TestSecureEraseATALockedDrive(t *testing.T) {
+	locked := strings.NewReplacer("\tnot\tenabled", "\t\tenabled", "\tnot\tlocked", "\t\tlocked").Replace(hdparmSecurityNotFrozen)
+	want := []string{"hdparm -I /dev/sda", "hdparm --user-master u --security-erase BOOTy-erase /dev/sda"}
+	for name, eraseErr := range map[string]error{"our password": nil, "another password": exitCode("hdparm", 5)} {
+		t.Run(name, func(t *testing.T) {
+			m, cmd := eraseFixture(t, map[string]string{"sda": "ATA\n"})
+			cmd.setResult("hdparm -I", []byte(locked), nil)
+			cmd.setResult("hdparm --user-master", nil, eraseErr)
+			err := m.SecureEraseDisk(context.Background(), "/dev/sda")
+			if (err != nil) != (eraseErr != nil) || (err != nil && !strings.Contains(err.Error(), "/dev/sda: the drive is locked")) {
+				t.Fatalf("SecureEraseDisk() = %v", err)
+			}
+			if got := callList(cmd.calls); !slices.Equal(got, want) {
+				t.Fatalf("calls = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// cancelingCommander cancels the run during the command that has the argument
+// at. Like ExecCommander, it runs nothing with a canceled context.
+type cancelingCommander struct {
+	*mockCommander
+	at     string
+	cancel context.CancelFunc
+}
+
+func (c cancelingCommander) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out, err := c.mockCommander.Run(ctx, name, args...)
+	if slices.Contains(args, c.at) {
+		c.cancel()
+		return nil, ctx.Err()
+	}
+	return out, err
+}
+
+// A canceled run must not leave the password on the drive: the drive would be
+// locked after the next power cycle.
+func TestSecureEraseATACanceledRunClearsThePassword(t *testing.T) {
+	for _, at := range []string{"--security-set-pass", "--security-erase"} {
+		t.Run(at, func(t *testing.T) {
+			fixture, mock := eraseFixture(t, map[string]string{"sda": "ATA\n"})
+			mock.setResult("hdparm -I", []byte(hdparmSecurityNotFrozen), nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			m := newManagerWithSysfs(cancelingCommander{mock, at, cancel}, fixture.sysfsRoot)
+			if err := m.SecureEraseDisk(ctx, "/dev/sda"); !errors.Is(err, context.Canceled) {
+				t.Fatalf("SecureEraseDisk() = %v, want context.Canceled", err)
+			}
+			calls := callList(mock.calls)
+			if last := calls[len(calls)-1]; last != "hdparm --user-master u --security-disable BOOTy-erase /dev/sda" {
+				t.Fatalf("last call = %q, want the password removed; calls %v", last, calls)
+			}
+		})
+	}
+}
+
 func TestATASecurityState(t *testing.T) {
 	for _, tt := range []struct {
 		name                    string
@@ -432,9 +523,9 @@ func TestATASecurityState(t *testing.T) {
 		{"words after the section", "Security: \n\tnot\tsupported\nOther:\n\t\tsupported\n\t\tfrozen\n", false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			supported, frozen := ataSecurityState(tt.out)
-			if supported != tt.wantSupported || frozen != tt.wantFroz {
-				t.Fatalf("ataSecurityState() = %v, %v; want %v, %v", supported, frozen, tt.wantSupported, tt.wantFroz)
+			want := ataSecurityFlags{supported: tt.wantSupported, frozen: tt.wantFroz}
+			if got := ataSecurityState(tt.out); got != want {
+				t.Fatalf("ataSecurityState() = %+v, want %+v", got, want)
 			}
 		})
 	}

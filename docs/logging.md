@@ -692,8 +692,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `e2fsck not found, skipping filesystem check`: `device`
 - `e2fsck returned non-zero (errors corrected)`: `device`, `exit_code`, `output`
 - `failed to attach fallback namespace after reset failure`: `controller`, `error`, `fallback_blocks`, `fallback_nsid`
-- `failed to clear security password`: `device`, `output`
-- `failed to clear temporary security password after erase`: `device`, `error`, `output`
+- `failed to clear security password`: `device`, `error`, `output`
 - `failed to create fallback namespace after reset failure`: `controller`, `error`, `fallback_blocks`
 - `failed to detect filesystem type before resize, falling back to resize tools`: `device`, `error`
 - `full-capacity namespace creation failed; attached fallback namespace to keep controller accessible`: `controller`, `fallback_blocks`, `fallback_nsid`
@@ -708,6 +707,7 @@ and describe a new kind of message in [What each level logs](#what-each-level-lo
 - `sgdisk --zap-all failed, wipefs clears the partition table signatures`: `device`, `error`, `output`
 - `skipping removable media device`: `device`
 - `sync before partprobe failed`: `error`, `output`
+- `the drive is locked, repeating the erase with the BOOTy erase password`: `device`
 - `wipefs failed`: `device`, `error`, `output`
 
 #### WARN `pkg/disk/luks`
